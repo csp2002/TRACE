@@ -671,9 +671,9 @@ class EditWorkloadTester:
                 ref_mask_uint8 = np.array(Image.open(ref_mk_path).convert("L"))
                 box_prompt = medsam_extract_box_from_mask(ref_mask_uint8)
             else:
-                # Mode A: use center slice GT for all slices; Mode B center: use its own GT
+                # Box prompt: adjacent-toward-center slice's GT (Mode A)
+                # or own GT (Mode B center).
                 if self.ai_mode == "A":
-                    # Mode A: derive the box from the adjacent-toward-center slice's GT
                     center_idx = len(slices) // 2
                     if idx == center_idx:
                         ref_mk_idx = center_idx
@@ -729,31 +729,14 @@ class EditWorkloadTester:
         else:  # medsam2
             # MedSAM2 inference
             img_rgb, H, W = medsam2_prep_img(ct_path)
-            
-            # Get box prompt
+
             if need_ref:
-                # Mode B: use reference slice's GT for box_prompt
+                # Box prompt for the +TRACE arm: reference slice's GT.
                 ref_name = slices[ref_idx]
                 ref_mk_path = os.path.join(mk_dir, ref_name)
                 ref_mask_uint8 = np.array(Image.open(ref_mk_path).convert("L"))
                 box_prompt = medsam2_extract_box_from_mask(ref_mask_uint8, image_size=512)
-            else:
-                # Mode A: use center slice GT for all slices
-                # Mode B center slice: use its own GT
-                if self.ai_mode == "A":
-                    # Mode A: derive the box from the adjacent-toward-center slice's GT
-                    center_idx = len(slices) // 2
-                    if idx == center_idx:
-                        ref_mk_idx = center_idx
-                    else:
-                        ref_mk_idx = idx - 1 if idx > center_idx else idx + 1
-                    ref_mk_path = os.path.join(mk_dir, slices[ref_mk_idx])
-                    ref_mask_uint8 = np.array(Image.open(ref_mk_path).convert("L"))
-                    box_prompt = medsam2_extract_box_from_mask(ref_mask_uint8, image_size=512)
-                else:
-                    current_mask_uint8 = np.array(Image.open(mk_path).convert("L"))
-                    box_prompt = medsam2_extract_box_from_mask(current_mask_uint8, image_size=512)
-            
+
             if need_ref:
                 # Model2 (MedSAM2_with_TRACE): direct forward call
                 ref_name = slices[ref_idx]
@@ -807,7 +790,8 @@ class EditWorkloadTester:
                     # Resize back to original size
                     pred_np = cv2.resize(pred_np, (W, H), interpolation=cv2.INTER_NEAREST)
             else:
-                # Standard MedSAM2 (model1): training-consistent forward
+                # Baseline MedSAM2: box from adjacent-toward-center GT
+                # (Mode A) or own GT (Mode B center).
                 if self.ai_mode == "A":
                     center_idx = len(slices) // 2
                     if idx == center_idx:

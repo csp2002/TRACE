@@ -235,13 +235,12 @@ def medsam2_extract_box_from_mask(mask_np: np.ndarray, image_size: int = 512) ->
 @torch.no_grad()
 def medsam2_baseline_predict(model, ct_path, prompt_mask, H, W, device):
     """
-    MedSAM2 baseline inference using the training-consistent forward pass.
+    MedSAM2 baseline inference with the forward pass used during training.
 
-    Image preprocessing, box extraction and the decoder call match
-    MedSAM2_2D_Dataset / train_medsam2_2d.py's forward_with_box exactly:
-    skimage cubic resize to 512, ImageNet normalisation, all-foreground
-    bounding rectangle on the 512 grid, sam_prompt_encoder(boxes=...),
-    single-mask decoder output, bilinear upsample to 512.
+    Single-mask decoder output prompted by the bounding rectangle of all
+    foreground pixels of `prompt_mask` on the 512 grid.  Image: skimage
+    cubic resize to 512, ImageNet normalisation.  Decoder output: bilinear
+    upsample to 512, sigmoid, nearest resize to (H, W), threshold 0.5.
 
     Args:
         model: SAM2Base model instance (fine-tuned baseline)
@@ -466,34 +465,66 @@ class DoctorSimTester:
 
         # ---- Mode A: every slice uses model1(img) ----
         if self.ai_mode == "A":
-            for idx in range(n):
+            if self.model_type in ("medsam", "medsam2"):
+                # Foundation models: process in Mode B's order so the
+                # neighbour's prediction is available for the box prompt.
+                # Center slice first (box from its own GT).
                 _, acc = self._infer_slice(
-                    idx=idx,
-                    ct_dir=ct_dir,
-                    mk_dir=mk_dir,
-                    model=self.m1,
-                    need_ref=False,
-                    ref_idx=None,
-                    final_masks=final_masks,
-                    initial_masks=initial_masks,
-                    accepted_status=accepted_status,
-                    pid=pid,
-                    slices=slices,
+                    idx=center, ct_dir=ct_dir, mk_dir=mk_dir,
+                    model=self.m1, need_ref=False, ref_idx=None,
+                    final_masks=final_masks, initial_masks=initial_masks,
+                    accepted_status=accepted_status, pid=pid, slices=slices,
                 )
-                accepted_status[idx] = acc
+                accepted_status[center] = acc
                 if not acc:
                     manual += 1
+                first_manual = int(not acc)
 
-            # keep old meaning of first_manual: whether center slice is rejected
-            # All model types now store masks at ORIGINAL resolution
-            center_gt = np.array(Image.open(os.path.join(mk_dir, slices[center])).convert("L"), dtype=np.float32) / 255.0
+                # Right side (center+1 to n-1)
+                for r in range(center + 1, n):
+                    nbr = r - 1
+                    _, acc_r = self._infer_slice(
+                        idx=r, ct_dir=ct_dir, mk_dir=mk_dir,
+                        model=self.m1, need_ref=False, ref_idx=nbr,
+                        final_masks=final_masks, initial_masks=initial_masks,
+                        accepted_status=accepted_status, pid=pid, slices=slices,
+                    )
+                    accepted_status[r] = acc_r
+                    if not acc_r:
+                        manual += 1
 
-            center_pred = initial_masks[center]
-            center_dice = dice_coef(
-                torch.from_numpy(center_pred).unsqueeze(0),
-                torch.from_numpy(center_gt).unsqueeze(0),
-            )
-            first_manual = int(center_dice <= self.th)
+                # Left side (center-1 to 0)
+                for l in range(center - 1, -1, -1):
+                    nbr = l + 1
+                    _, acc_l = self._infer_slice(
+                        idx=l, ct_dir=ct_dir, mk_dir=mk_dir,
+                        model=self.m1, need_ref=False, ref_idx=nbr,
+                        final_masks=final_masks, initial_masks=initial_masks,
+                        accepted_status=accepted_status, pid=pid, slices=slices,
+                    )
+                    accepted_status[l] = acc_l
+                    if not acc_l:
+                        manual += 1
+            else:
+                # Traditional models: each slice is independent (no box prompt).
+                for idx in range(n):
+                    _, acc = self._infer_slice(
+                        idx=idx, ct_dir=ct_dir, mk_dir=mk_dir,
+                        model=self.m1, need_ref=False, ref_idx=None,
+                        final_masks=final_masks, initial_masks=initial_masks,
+                        accepted_status=accepted_status, pid=pid, slices=slices,
+                    )
+                    accepted_status[idx] = acc
+                    if not acc:
+                        manual += 1
+
+                center_gt = np.array(Image.open(os.path.join(mk_dir, slices[center])).convert("L"), dtype=np.float32) / 255.0
+                center_pred = initial_masks[center]
+                center_dice = dice_coef(
+                    torch.from_numpy(center_pred).unsqueeze(0),
+                    torch.from_numpy(center_gt).unsqueeze(0),
+                )
+                first_manual = int(center_dice <= self.th)
 
         # ---- Mode B: center by model1, others by model2 with reference ----
         else:
@@ -732,37 +763,29 @@ class DoctorSimTester:
                     # Resize back to original size
                     pred_np = cv2.resize(pred_np, (W, H), interpolation=cv2.INTER_NEAREST)
             else:
-                # Mode A: use center slice GT for all slices
-                # Mode B center slice: use its own GT
-                if self.ai_mode == "A":
-                    # Mode A: derive the box from the adjacent-toward-center slice's GT
-                    center_idx = len(slices) // 2
-                    if idx == center_idx:
-                        ref_mk_idx = center_idx  # center slice: its own GT
+                # Box prompt: for the Mode A chain, use the neighbour's
+                # accepted prediction if it was accepted, else its GT;
+                # for the center slice (Mode A or B), use own GT.
+                if self.ai_mode == "A" and ref_idx is not None:
+                    if accepted_status[ref_idx]:
+                        ref_mask_for_box = initial_masks[ref_idx]
                     else:
-                        ref_mk_idx = idx - 1 if idx > center_idx else idx + 1
-                    ref_mk_path = os.path.join(mk_dir, slices[ref_mk_idx])
-                    ref_mask_uint8 = np.array(Image.open(ref_mk_path).convert("L"))
+                        ref_mask_for_box = final_masks[ref_idx]
+                    ref_mask_uint8 = (ref_mask_for_box * 255).astype(np.uint8)
                     box_prompt = medsam_extract_box_from_mask(ref_mask_uint8)
-                    box_1024 = box_prompt / np.array([W, H, W, H]) * 1024  # (1, 4)
+                    box_1024 = box_prompt / np.array([W, H, W, H]) * 1024
                 else:
-                    # Mode B center slice: use its own GT
                     current_mask_uint8 = np.array(Image.open(mk_path).convert("L"))
                     box_prompt = medsam_extract_box_from_mask(current_mask_uint8)
-                    # Scale box to 1024x1024 using current slice dimensions
                     box_1024 = box_prompt / np.array([W, H, W, H]) * 1024
-                
-                # Standard MedSAM (model1): use MedSAM_Wrapper forward
-                # box_1024 is in format [[x, y, x+w, y+h]] at 1024x1024 scale
-                # Convert to (4,) numpy array format like test_vanilla_finetune.py
-                box_np = box_1024[0] if len(box_1024.shape) == 2 else box_1024  # (4,)
+
+                # Standard MedSAM (model1): forward with box only
+                box_np = box_1024[0] if len(box_1024.shape) == 2 else box_1024
                 with torch.no_grad():
-                    ori_res_masks = model(img_1024_tensor, box_np)  # (1, 1, 1024, 1024)
-                    pred_mask = torch.sigmoid(ori_res_masks)  # (1, 1, 1024, 1024)
-                    pred_mask_np = pred_mask.squeeze().cpu().numpy()  # (1024, 1024)
+                    ori_res_masks = model(img_1024_tensor, box_np)
+                    pred_mask = torch.sigmoid(ori_res_masks)
+                    pred_mask_np = pred_mask.squeeze().cpu().numpy()
                     pred_np = (pred_mask_np > 0.5).astype(np.float32)
-                    
-                    # Resize back to original size
                     pred_np = cv2.resize(pred_np, (W, H), interpolation=cv2.INTER_NEAREST)
             
             # Calculate dice
@@ -772,10 +795,9 @@ class DoctorSimTester:
         else:  # medsam2
             # MedSAM2 inference
             img_rgb, H, W = medsam2_prep_img(ct_path)
-            
-            # Get box prompt
+
             if need_ref:
-                # Reference mask for box_prompt: prediction if ref slice was accepted, else GT.
+                # Box prompt for the +TRACE arm: accepted prediction or GT.
                 if accepted_status[ref_idx]:
                     ref_mask_for_box = initial_masks[ref_idx]
                     if ref_mask_for_box.max() <= 1.0:
@@ -785,29 +807,9 @@ class DoctorSimTester:
                 else:
                     ref_mask_for_box = final_masks[ref_idx]
                     ref_mask_uint8 = (ref_mask_for_box * 255).astype(np.uint8)
-                
+
                 box_prompt = medsam2_extract_box_from_mask(ref_mask_uint8, image_size=512)
-            else:
-                # Mode A: use center slice GT for all slices
-                # Mode B center slice: use its own GT
-                if self.ai_mode == "A":
-                    # Mode A: derive the box from the adjacent-toward-center slice's GT
-                    center_idx = len(slices) // 2
-                    if idx == center_idx:
-                        ref_mk_idx = center_idx
-                    else:
-                        ref_mk_idx = idx - 1 if idx > center_idx else idx + 1
-                    ref_mk_path = os.path.join(mk_dir, slices[ref_mk_idx])
-                    ref_mask_uint8 = np.array(Image.open(ref_mk_path).convert("L"))
-                    box_prompt = medsam2_extract_box_from_mask(ref_mask_uint8, image_size=512)
-                else:
-                    # Mode B center slice: use its own GT
-                    current_mask_uint8 = np.array(Image.open(mk_path).convert("L"))
-                    box_prompt = medsam2_extract_box_from_mask(current_mask_uint8, image_size=512)
-            
-            # Check if model is MedSAM2_with_TRACE (model2) or standard MedSAM2 (model1)
-            # In Mode B, when need_ref=True, model is model2 (MedSAM2_with_TRACE) which needs direct forward call
-            # In Mode A or when need_ref=False, model is model1 (standard MedSAM2) which uses predictor
+
             if need_ref:
                 # Model2 (MedSAM2_with_TRACE): direct forward call
                 # MedSAM2_with_TRACE: direct forward call
@@ -870,14 +872,14 @@ class DoctorSimTester:
                     # Resize back to original size
                     pred_np = cv2.resize(pred_np, (W, H), interpolation=cv2.INTER_NEAREST)
             else:
-                # Standard MedSAM2 (model1): training-consistent forward
-                if self.ai_mode == "A":
-                    center_idx = len(slices) // 2
-                    if idx == center_idx:
-                        ref_mk_idx = center_idx
+                # Baseline MedSAM2: box from the neighbour's accepted
+                # prediction (Mode A chain) or from own GT (center / Mode B).
+                if self.ai_mode == "A" and ref_idx is not None:
+                    if accepted_status[ref_idx]:
+                        ref_mask_for_box = initial_masks[ref_idx]
                     else:
-                        ref_mk_idx = idx - 1 if idx > center_idx else idx + 1
-                    prompt_mask = np.array(Image.open(os.path.join(mk_dir, slices[ref_mk_idx])).convert("L"))
+                        ref_mask_for_box = final_masks[ref_idx]
+                    prompt_mask = (ref_mask_for_box * 255).astype(np.uint8)
                 else:
                     prompt_mask = np.array(Image.open(mk_path).convert("L"))
                 pred_np = medsam2_baseline_predict(model, ct_path, prompt_mask, H, W, self.dev)

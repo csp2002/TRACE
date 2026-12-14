@@ -9,8 +9,7 @@
 ## Training
 
 The training script drives the SAM2 model directly (no image predictor).
-Loss: 20 x focal + Dice, applied to the best-of-three mask at each iteration.
-Config: `sam2/configs/sam2.1_hiera_t512.yaml` (512 x 512 input).
+Loss: 20 x focal + Dice.  Config: `sam2/configs/sam2.1_hiera_t512.yaml` (512 x 512 input).
 
 ```bash
 cd <repo>/foundation_models/medsam2

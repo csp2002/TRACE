@@ -69,9 +69,8 @@ def data_extraction(args):
     with open(split_path, "rb") as f:
         splits = pickle.load(f)[0]
     # Convert the requested splits. By default, process train + val + test.
-    # The val output is produced for users who want to do their own model
-    # selection; the bundled train/test/simulation drivers only consume
-    # train/ and test/.
+    # The trainer reads train/ and val/; the test and simulation drivers
+    # read test/ only.
     for split_name in args.splits:
         if split_name not in splits:
             print(f"[{split_name}] not present in split.pkl, skipping")

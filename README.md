@@ -1,4 +1,4 @@
-# Reusing routine clinician annotations to guide AI assisted tumor contouring from correction to collaboration
+# TRACE: Tumor contouring Refinement via Annotation-Conditioned Enhancement
 
 ## 1. Repository layout
 
@@ -33,9 +33,9 @@ conda env create -f TRACE.yaml
 conda activate TRACE
 ```
 
-> **Note on the reference environment.** The seven conventional models use `TRACE.yaml` (Python 3.9, PyTorch 1.12.1, CUDA 11.3). MedSAM uses Python 3.10 and PyTorch 2.5.1; MedSAM2 uses Python 3.12 and PyTorch 2.5.1 (its vendored `setup.py` requires `torch>=2.5.1`). All experiments were run on a Linux server with 8× NVIDIA RTX A6000 GPUs. On a different host, relaxing a few minor-version pins is expected and usually safe.
+> **Note on the reference environment.** The seven conventional models use `TRACE.yaml` (Python 3.9, PyTorch 1.12.1, CUDA 11.3). MedSAM uses Python 3.10, PyTorch 2.5.1; MedSAM2 uses Python 3.12, PyTorch 2.5.1. All experiments were run on a Linux server with 8× NVIDIA RTX A6000 GPUs. On a different host, relaxing a few minor-version pins is expected and usually safe.
 
-For the **MedSAM** environment (Python 3.10, PyTorch 2.5.1), follow [bowang-lab/MedSAM](https://github.com/bowang-lab/MedSAM). For the **MedSAM2** environment (Python 3.12, PyTorch 2.5.1), follow [bowang-lab/MedSAM2](https://github.com/bowang-lab/MedSAM2). After creating each, also `pip install timm einops ml-collections` (extra packages required by the TRACE add-on).
+For the **MedSAM** environment, follow [bowang-lab/MedSAM](https://github.com/bowang-lab/MedSAM). For the **MedSAM2** environment, follow [bowang-lab/MedSAM2](https://github.com/bowang-lab/MedSAM2). After creating each, also `pip install timm einops ml-collections` (extra packages required by the TRACE add-on).
 
 ## 3. Data and pretrained weights
 
@@ -62,7 +62,7 @@ python -m tumor_seg.train --exp_name transunet --dataset colon
 python -m tumor_seg.train --exp_name transunet_ours --dataset colon --ref neighbor --deep_supervision
 ```
 
-`--exp_name` selects the model: pick from `transunet`, `medformer`, `attention_unet`, `unetpp`, `swin_unet`, `FAT_Net`, `H2Former` (baseline) or any of those with `_ours` appended (+TRACE). `--ref` (used only by `_ours`) is `middle` or `neighbor`.
+`--exp_name` selects the model: pick from `transunet`, `medformer`, `attention_unet`, `unetpp`, `swin_unet`, `FAT_Net`, `H2Former` (baseline) or any of those with `_ours` appended (+TRACE). `--ref` and `--deep_supervision` are used only by the `_ours` models; `--ref` is `middle` or `neighbor`.
 
 **MedSAM** (`foundation_models/medsam/train_one_gpu.py`). First activate the MedSAM env you installed from [bowang-lab/MedSAM](https://github.com/bowang-lab/MedSAM) (not the `TRACE` env above):
 

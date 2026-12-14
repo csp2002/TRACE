@@ -72,11 +72,11 @@ def compute_metrics(pred, target, smooth=1e-6):
 class VanillaMedSAM2(torch.nn.Module):
     """Baseline (no-refinement) wrapper for SAM2Base.
 
-    Reproduces train_medsam2_2d.py's forward_with_box exactly: image encoder,
-    prompt encoder with boxes, single-mask decoder, bilinear upsample.  The
-    reference image and GT are accepted in the signature (so eval_model_trace
-    can call both arms uniformly) but ignored -- the reference reaches the
-    model only as the box prompt.
+    Single-mask decoder output prompted by a bounding box.  Image encoder,
+    sam_prompt_encoder(boxes=...), mask decoder, bilinear upsample to
+    image_size.  The reference image and GT are accepted in the signature
+    (so eval_model_trace can call both arms uniformly) but ignored -- the
+    reference reaches the model only as the box prompt.
 
     Returns a dict with "final" so the caller reads out["final"] for either arm.
     """
@@ -194,13 +194,25 @@ def main():
         "--batch_size",
         type=int,
         default=1,
-        help="Batch size (used by the TRACE eval DataLoader)"
+        help="Batch size for the eval DataLoader"
     )
     parser.add_argument(
         "--num_workers",
         type=int,
         default=2,
-        help="Data-loading workers (used by the TRACE eval DataLoader)"
+        help="Data-loading workers for the eval DataLoader"
+    )
+    parser.add_argument(
+        "--bbox_shift",
+        type=int,
+        default=10,
+        help="Random widening of the box prompt in pixels per side (0 = exact box)"
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="Random seed for reproducibility"
     )
     parser.add_argument(
         "--use_trace",
@@ -224,32 +236,31 @@ def main():
 
     device = torch.device(args.device)
 
+    # Seed all RNGs for reproducibility (box jitter uses random/numpy).
+    import random
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+
     # Build the model
     medsam2_root = os.path.dirname(os.path.abspath(__file__))
-    # 2D_data lives at the repo root; anchor here so the script works regardless of cwd.
     _data_root = os.path.join(medsam2_root, '..', '..', '2D_data')
-    
+
     # Resolve the checkpoint path
     if os.path.isabs(args.checkpoint):
         checkpoint_path = args.checkpoint
     else:
         checkpoint_path = os.path.join(medsam2_root, args.checkpoint)
-    
+
     print(f"Loading model from {checkpoint_path}")
     print(f"Using config: {args.cfg}")
-    
+
     sam2_model = build_sam2(
         config_file=args.cfg,
         ckpt_path=checkpoint_path,
         device=device,
         mode="eval"
     )
-
-    # Load the fine-tuned checkpoint (training saves {"model": state_dict})
-    ck = torch.load(checkpoint_path, map_location=device)
-    if isinstance(ck, dict) and "model" in ck:
-        sam2_model.load_state_dict(ck["model"], strict=False)
-        print("Loaded fine-tuned weights from training checkpoint")
 
     if args.use_trace:
         if not args.model_ckpt:
@@ -274,7 +285,7 @@ def main():
             mode="test",
             ref_type=args.ref_type,
             image_size=args.image_size,
-            bbox_shift=0,
+            bbox_shift=args.bbox_shift,
             use_augmentation=False,
         )
         print(f"Test samples: {len(test_dataset)}")
@@ -300,6 +311,7 @@ def main():
             mode="test",
             ref_type=args.ref_type,
             image_size=args.image_size,
+            bbox_shift=args.bbox_shift,
             use_augmentation=False,
         )
         print(f"Test samples: {len(test_dataset)}")
