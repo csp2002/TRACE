@@ -12,13 +12,10 @@ import torch
 import torch.nn.functional as F
 from tqdm import tqdm
 import json
-import cv2
-from skimage import io
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sam2.build_sam import build_sam2
-from sam2.sam2_image_predictor import SAM2ImagePredictor
 from training.dataset.medsam2_2d_dataset import MedSAM2_2D_Dataset
 from training.model.medsam2_with_trace import MedSAM2_with_TRACE
 from training.model.trace import TRACE
@@ -71,60 +68,56 @@ def compute_metrics(pred, target, smooth=1e-6):
     return iou, dice
 
 
-def get_image_mask_paths(root_dir):
-    """Collect all image and mask paths."""
-    image_paths = []
-    mask_paths = []
-    ct_dir = os.path.join(root_dir, "CT")
-    
-    for patient_folder in os.listdir(ct_dir):
-        patient_ct_folder = os.path.join(ct_dir, patient_folder)
-        if not os.path.isdir(patient_ct_folder):
-            continue
-        
-        for ct_filename in os.listdir(patient_ct_folder):
-            ct_path = os.path.join(patient_ct_folder, ct_filename)
-            if not os.path.isfile(ct_path):
-                continue
-            
-            mask_path = ct_path.replace('CT', 'Mask')
-            if os.path.exists(mask_path):
-                image_paths.append(ct_path)
-                mask_paths.append(mask_path)
-    
-    return image_paths, mask_paths
 
+class VanillaMedSAM2(torch.nn.Module):
+    """Baseline (no-refinement) wrapper for SAM2Base.
 
-@torch.no_grad()
-def medsam2_inference(image_predictor, img_rgb, box):
+    Reproduces train_medsam2_2d.py's forward_with_box exactly: image encoder,
+    prompt encoder with boxes, single-mask decoder, bilinear upsample.  The
+    reference image and GT are accepted in the signature (so eval_model_trace
+    can call both arms uniformly) but ignored -- the reference reaches the
+    model only as the box prompt.
+
+    Returns a dict with "final" so the caller reads out["final"] for either arm.
     """
-    Run MedSAM2 inference.
-    
-    Args:
-        image_predictor: SAM2ImagePredictor instance
-        img_rgb: RGB image in HWC format with pixel values in [0, 255]
-        box: bounding box [x0, y0, x1, y1]
-    
-    Returns:
-        medsam_seg: predicted binary mask (H, W)
-    """
-    # Set the image
-    image_predictor.set_image(img_rgb)
-    
-    # Predict the mask
-    box_array = np.array(box).reshape(1, 4) if len(box.shape) == 1 else box
-    masks, scores, logits = image_predictor.predict(
-        point_coords=None,
-        point_labels=None,
-        box=box_array,
-        multimask_output=False,
-        return_logits=False,
-        normalize_coords=True,
-    )
-    
-    # Take the first mask (multimask_output=False)
-    medsam_seg = (masks[0] > 0.0).astype(np.uint8)
-    return medsam_seg
+
+    def __init__(self, sam2_model):
+        super().__init__()
+        self.sam2_model = sam2_model
+
+    def forward(self, images, boxes, ref_images=None, ref_gts=None, image_size=512):
+        from _prompt_util2 import encode_prompts2
+        B = images.shape[0]
+        backbone_out = self.sam2_model.forward_image(images)
+        _, vision_feats, _, feat_sizes = self.sam2_model._prepare_backbone_features(backbone_out)
+        fH, fW = feat_sizes[-1]
+        image_embed = vision_feats[-1].permute(1, 2, 0).view(B, self.sam2_model.hidden_dim, fH, fW)
+        if self.sam2_model.use_high_res_features_in_sam and len(vision_feats) > 1:
+            high_res_feats = [
+                vision_feats[i].permute(1, 2, 0).view(
+                    vision_feats[i].size(1), vision_feats[i].size(2), *feat_sizes[i])
+                for i in range(len(vision_feats) - 1)
+            ]
+        else:
+            high_res_feats = None
+
+        bt = torch.as_tensor(boxes, dtype=torch.float32, device=images.device)
+        if bt.dim() == 2 and bt.shape[1] == 4:
+            bt = bt.reshape(B, 2, 2)
+        sparse, dense = encode_prompts2(self.sam2_model.sam_prompt_encoder, bt, images.device)
+
+        low_res_masks, _, _, _ = self.sam2_model.sam_mask_decoder(
+            image_embeddings=image_embed,
+            image_pe=self.sam2_model.sam_prompt_encoder.get_dense_pe(),
+            sparse_prompt_embeddings=sparse,
+            dense_prompt_embeddings=dense,
+            multimask_output=False,
+            repeat_image=False,
+            high_res_features=high_res_feats,
+        )
+        logits = F.interpolate(low_res_masks, size=(image_size, image_size),
+                               mode="bilinear", align_corners=False)
+        return {"final": logits}
 
 
 def eval_model_trace(model, dataloader, device, image_size=512):
@@ -154,131 +147,6 @@ def eval_model_trace(model, dataloader, device, image_size=512):
                 num_samples += 1
     avg_iou = total_iou / num_samples if num_samples > 0 else 0.0
     avg_dice = total_dice / num_samples if num_samples > 0 else 0.0
-    return avg_iou, avg_dice
-
-
-def eval_model(model, image_paths, mask_paths, annotation_path, device, image_size=512):
-    """
-    Evaluate model performance.
-    
-    Args:
-        model: MedSAM2 model
-        image_paths: list of image paths
-        mask_paths: list of mask paths
-        annotation_path: path to the annotation dict
-        device: torch device
-        image_size: model input size
-    
-    Returns:
-        avg_iou: mean IoU
-        avg_dice: mean Dice
-    """
-    model.eval()
-    
-    # Load the annotation dict
-    ref_map = {}
-    if annotation_path and os.path.exists(annotation_path):
-        with open(annotation_path, 'r') as f:
-            ref_map = json.load(f)
-    
-    total_iou = 0.0
-    total_dice = 0.0
-    num_samples = 0
-    
-    image_predictor = SAM2ImagePredictor(model)
-    
-    for i in tqdm(range(len(image_paths)), desc="Evaluating"):
-        image_path = image_paths[i]
-        mask_path = mask_paths[i]
-        
-        # Read the image
-        img_np = io.imread(image_path)
-        if len(img_np.shape) == 2:
-            img_3c = np.repeat(img_np[:, :, None], 3, axis=-1)
-        elif len(img_np.shape) == 3 and img_np.shape[2] == 4:
-            img_3c = img_np[:, :, :3]
-        else:
-            img_3c = img_np
-        
-        # Make sure the image is uint8 in [0, 255]
-        if img_3c.dtype != np.uint8:
-            img_3c = (img_3c - img_3c.min()) / np.clip(
-                img_3c.max() - img_3c.min(), a_min=1e-8, a_max=None
-            ) * 255.0
-            img_3c = img_3c.astype(np.uint8)
-        
-        H, W, _ = img_3c.shape
-        
-        # Read the mask
-        mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
-        if mask is None:
-            print(f"Warning: Cannot read mask {mask_path}, skipping...")
-            continue
-        
-        # Resolve the reference-mask path
-        case_num = os.path.basename(os.path.dirname(mask_path))
-        ref_mask_path = None
-        
-        if case_num in ref_map:
-            info = ref_map[case_num]
-            if isinstance(info, dict):
-                ref_mask_path = info.get("mask_path")
-                if ref_mask_path and not os.path.exists(ref_mask_path):
-                    ref_mask_path = None
-        
-        # Fall back to the current mask if the reference is missing
-        if ref_mask_path is None or not os.path.exists(ref_mask_path):
-            ref_mask_path = mask_path
-        
-        # Extract the bounding box from the reference mask
-        ref_mask = cv2.imread(ref_mask_path, cv2.IMREAD_GRAYSCALE)
-        if ref_mask is None:
-            print(f"Warning: Cannot read ref_mask {ref_mask_path}, using current mask...")
-            ref_mask = mask
-        
-        # Resize ref_mask to image_size
-        ref_mask_resized = cv2.resize(ref_mask, (image_size, image_size), interpolation=cv2.INTER_NEAREST)
-        y_indices, x_indices = np.where(ref_mask_resized > 127)
-        
-        if len(y_indices) == 0 or len(x_indices) == 0:
-            # Fall back to the current mask if the reference mask is empty
-            mask_resized = cv2.resize(mask, (image_size, image_size), interpolation=cv2.INTER_NEAREST)
-            y_indices, x_indices = np.where(mask_resized > 127)
-            if len(y_indices) == 0 or len(x_indices) == 0:
-                print(f"Warning: Empty mask for {mask_path}, skipping...")
-                continue
-        
-        x_min, x_max = np.min(x_indices), np.max(x_indices)
-        y_min, y_max = np.min(y_indices), np.max(y_indices)
-        
-        # Map bbox back from image_size scale to the original image scale
-        x_min = int(x_min * W / image_size)
-        x_max = int(x_max * W / image_size)
-        y_min = int(y_min * H / image_size)
-        y_max = int(y_max * H / image_size)
-        
-        box_prompt = np.array([x_min, y_min, x_max, y_max])
-        
-        # Run MedSAM2 inference
-        medsam_seg = medsam2_inference(image_predictor, img_3c, box_prompt)
-        
-        # Resize the predicted mask to the original mask size
-        if medsam_seg.shape != mask.shape:
-            medsam_seg = cv2.resize(medsam_seg, (mask.shape[1], mask.shape[0]), interpolation=cv2.INTER_NEAREST)
-        
-        # Binarize the mask
-        mask_binary = (mask > 127).astype(np.uint8)
-        
-        # Compute metrics
-        iou, dice = compute_metrics(medsam_seg, mask_binary)
-        
-        total_iou += iou
-        total_dice += dice
-        num_samples += 1
-    
-    avg_iou = total_iou / num_samples if num_samples > 0 else 0.0
-    avg_dice = total_dice / num_samples if num_samples > 0 else 0.0
-    
     return avg_iou, avg_dice
 
 
@@ -377,6 +245,12 @@ def main():
         mode="eval"
     )
 
+    # Load the fine-tuned checkpoint (training saves {"model": state_dict})
+    ck = torch.load(checkpoint_path, map_location=device)
+    if isinstance(ck, dict) and "model" in ck:
+        sam2_model.load_state_dict(ck["model"], strict=False)
+        print("Loaded fine-tuned weights from training checkpoint")
+
     if args.use_trace:
         if not args.model_ckpt:
             raise ValueError("--use_trace requires --model_ckpt to point at a trained MedSAM2 + TRACE checkpoint.")
@@ -415,35 +289,30 @@ def main():
         avg_iou, avg_dice = eval_model_trace(model, test_dataloader, device, image_size=args.image_size)
         num_samples_for_log = len(test_dataset)
     else:
-        # Baseline path: optionally overlay a finetune checkpoint onto build_sam2's weights.
-        try:
-            checkpoint = torch.load(checkpoint_path, map_location=device)
-            if "model" in checkpoint:
-                sam2_model.load_state_dict(checkpoint["model"], strict=False)
-                print("Loaded model weights from training checkpoint")
-        except Exception as e:
-            print(f"Warning: Could not load checkpoint as training checkpoint: {e}")
-            print("Using checkpoint as pretrained model")
-
-        dataset_dir = os.path.join(_data_root, args.data, "test")
-        image_paths, mask_paths = get_image_mask_paths(dataset_dir)
-        print(f"Test samples: {len(image_paths)}")
-
-        if args.ref_type == 'middle':
-            annotation_path = os.path.join(dataset_dir, "annotation_dict_middle.json")
-        else:
-            annotation_path = os.path.join(dataset_dir, "annotation_dict_neighbor.json")
-
-        print(f"\n{'='*50}\nEvaluating baseline MedSAM2 on {args.data} ({args.ref_type})\n{'='*50}")
-        avg_iou, avg_dice = eval_model(
-            sam2_model,
-            image_paths,
-            mask_paths,
-            annotation_path,
-            device,
+        # Baseline path: VanillaMedSAM2 wrapper scored via MedSAM2_2D_Dataset.
+        # The dataset handles the reference lookup (including neighbor) correctly.
+        model = VanillaMedSAM2(sam2_model)
+        model = model.to(device)
+        model.eval()
+        dataset_dir = os.path.join(_data_root, args.data)
+        test_dataset = MedSAM2_2D_Dataset(
+            base_dir=dataset_dir,
+            mode="test",
+            ref_type=args.ref_type,
             image_size=args.image_size,
+            use_augmentation=False,
         )
-        num_samples_for_log = len(image_paths)
+        print(f"Test samples: {len(test_dataset)}")
+        test_dataloader = DataLoader(
+            test_dataset,
+            batch_size=args.batch_size,
+            shuffle=False,
+            num_workers=args.num_workers,
+            pin_memory=True,
+        )
+        print(f"\n{'='*50}\nEvaluating baseline MedSAM2 on {args.data} ({args.ref_type})\n{'='*50}")
+        avg_iou, avg_dice = eval_model_trace(model, test_dataloader, device, image_size=args.image_size)
+        num_samples_for_log = len(test_dataset)
     
     print(f"\n{'='*50}")
     print(f"Evaluation Results:")

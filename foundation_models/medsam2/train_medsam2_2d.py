@@ -486,7 +486,7 @@ def main():
         mode="train",
         ref_type=args.ref_type,
         image_size=args.image_size,
-        bbox_shift=10  # Paper: 0-10 pixels
+        bbox_shift=10  # upstream MedSAM2: random 0-10 px per side
     )
     
     print(f"Training samples: {len(train_dataset)}")

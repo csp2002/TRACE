@@ -65,7 +65,7 @@ TRACE and the simulation framework needs a "reference" slice per case. Two proto
 # (expanding outward from the exact middle if the central slice has no mask)
 python -m data_preparation.extract_middle_slice --root ./2D_data --datasets colon
 
-# Neighbor-slice protocol: middle slice + previous-slice fallbacks
+# Neighbor-slice protocol: each slice's reference is the adjacent slice toward the middle
 python -m data_preparation.extract_neighbor_slice --root ./2D_data --datasets colon
 
 # To process more than one dataset in a single call, pass a comma-separated list, e.g.

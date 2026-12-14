@@ -184,27 +184,25 @@ def medsam_prep_img(path: str) -> Tuple[torch.Tensor, int, int]:
 
 def medsam_extract_box_from_mask(mask_np: np.ndarray) -> np.ndarray:
     """
-    Extract bounding box from mask using cv2.findContours (MedSAM style)
-    Returns: box_prompt as [x, y, x+w, y+h]
+    Extract bounding box from mask using np.where (all foreground pixels).
+    Returns: box_prompt as [[x_min, y_min, x_max, y_max]]
     """
     if len(mask_np.shape) == 3:
         mask = cv2.cvtColor(mask_np, cv2.COLOR_BGR2GRAY)
     else:
         mask = mask_np
-    
+
     # Ensure binary mask
     if mask.max() > 1.0:
         mask = (mask > 127).astype(np.uint8) * 255
     else:
         mask = (mask > 0.5).astype(np.uint8) * 255
-    
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if contours:
-        largest_contour = max(contours, key=cv2.contourArea)
-        x, y, w, h = cv2.boundingRect(largest_contour)
-        box_prompt = np.array([[x, y, x+w, y+h]])
+
+    ys, xs = np.where(mask > 0)
+    if len(ys) > 0:
+        box_prompt = np.array([[int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())]])
     else:
-        # If no contour found, return full image box
+        # If no foreground found, return full image box
         H, W = mask.shape
         box_prompt = np.array([[0, 0, W, H]])
     return box_prompt
@@ -346,30 +344,85 @@ def medsam2_extract_box_from_mask(mask_np: np.ndarray, image_size: int = 512) ->
 
 
 @torch.no_grad()
-def medsam2_inference(image_predictor, img_rgb, box):
+def medsam2_baseline_predict(model, ct_path, prompt_mask, H, W, device):
     """
-    MedSAM2 inference function
+    MedSAM2 baseline inference using the training-consistent forward pass.
+
     Args:
-        image_predictor: SAM2ImagePredictor instance
-        img_rgb: RGB image (H, W, 3), uint8, pixel values in [0, 255]
-        box: bounding box [x_min, y_min, x_max, y_max]
+        model: SAM2Base model instance (fine-tuned baseline)
+        ct_path: path to the CT slice PNG
+        prompt_mask: reference mask for box extraction (uint8 or float, any size)
+        H, W: original image dimensions (output is resized to this)
+        device: torch device
     Returns:
-        medsam_seg: binary mask (H, W)
+        pred: binary mask (H, W), float32
     """
-    image_predictor.set_image(img_rgb)
-    
-    box_array = np.array(box).reshape(1, 4) if len(box.shape) == 1 else box
-    masks, scores, logits = image_predictor.predict(
-        point_coords=None,
-        point_labels=None,
-        box=box_array,
+    from _prompt_util2 import encode_prompts2
+    import torchvision.transforms.functional as TF
+
+    IMAGE_SIZE = 512
+    MEAN = [0.485, 0.456, 0.406]
+    STD = [0.229, 0.224, 0.225]
+
+    # --- image preprocessing (MedSAM2_2D_Dataset, use_augmentation=False) ---
+    image_np = np.array(Image.open(ct_path).convert("L"), dtype=np.float32)
+    img_3c = np.repeat(image_np[:, :, None], 3, axis=-1)
+    img = transform.resize(img_3c, (IMAGE_SIZE, IMAGE_SIZE), order=3,
+                           preserve_range=True, anti_aliasing=True)
+    if img.max() > 255 or img.min() < 0:
+        img = (img - img.min()) / np.clip(img.max() - img.min(), a_min=1e-8, a_max=None) * 255.0
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    t = TF.to_tensor(Image.fromarray(img, mode="RGB"))
+    input_image = TF.normalize(t, mean=MEAN, std=STD).unsqueeze(0).to(device)
+
+    # --- box from mask (all-foreground bbox on the 512 grid, no jitter) ---
+    m = np.asarray(prompt_mask, dtype=np.float32)
+    if m.max() > 1.0:
+        m = m / 255.0
+    r = transform.resize(m, (IMAGE_SIZE, IMAGE_SIZE), order=0, preserve_range=True,
+                         mode="constant", anti_aliasing=False)
+    ys, xs = np.where(r > 0.5)
+    if len(ys) == 0:
+        box = np.array([0, 0, IMAGE_SIZE - 1, IMAGE_SIZE - 1], dtype=np.float32)
+    else:
+        box = np.array([xs.min(), ys.min(), xs.max(), ys.max()], dtype=np.float32)
+
+    # --- forward (VanillaMedSAM2, training-consistent) ---
+    B = input_image.shape[0]
+    backbone_out = model.forward_image(input_image)
+    _, vision_feats, _, feat_sizes = model._prepare_backbone_features(backbone_out)
+    fH, fW = feat_sizes[-1]
+    image_embed = vision_feats[-1].permute(1, 2, 0).view(B, model.hidden_dim, fH, fW)
+    if model.use_high_res_features_in_sam and len(vision_feats) > 1:
+        high_res_feats = [
+            vision_feats[i].permute(1, 2, 0).view(
+                vision_feats[i].size(1), vision_feats[i].size(2), *feat_sizes[i])
+            for i in range(len(vision_feats) - 1)
+        ]
+    else:
+        high_res_feats = None
+
+    bt = torch.as_tensor(box.reshape(B, 4), dtype=torch.float32,
+                         device=device).reshape(B, 2, 2)
+    sparse, dense = encode_prompts2(model.sam_prompt_encoder, bt, device)
+    low_res_masks, _, _, _ = model.sam_mask_decoder(
+        image_embeddings=image_embed,
+        image_pe=model.sam_prompt_encoder.get_dense_pe(),
+        sparse_prompt_embeddings=sparse,
+        dense_prompt_embeddings=dense,
         multimask_output=False,
-        return_logits=False,
-        normalize_coords=True,
+        repeat_image=False,
+        high_res_features=high_res_feats,
     )
-    
-    medsam_seg = (masks[0] > 0.0).astype(np.uint8)
-    return medsam_seg
+    logits = F.interpolate(low_res_masks, size=(IMAGE_SIZE, IMAGE_SIZE),
+                           mode="bilinear", align_corners=False)
+
+    # --- binarise and resize to original grid ---
+    prob = torch.sigmoid(logits)[0, 0].float().cpu().numpy()
+    if prob.shape != (H, W):
+        prob = np.array(Image.fromarray(prob.astype(np.float32), mode="F").resize(
+            (W, H), Image.NEAREST), dtype=np.float32)
+    return (prob > 0.5).astype(np.float32)
 
 
 # ==================== core tester =========================
@@ -408,10 +461,8 @@ class EditWorkloadTester:
         assert self.ai_mode in ["A", "B"], f"ai_mode must be 'A' or 'B', got {ai_mode}"
         assert self.model_type in ["traditional", "medsam", "medsam2"], f"model_type must be 'traditional', 'medsam', or 'medsam2', got {model_type}"
         
-        # For MedSAM2, create image predictor only for model1 (standard MedSAM2)
-        # Model2 (MedSAM2_with_TRACE) has different forward signature, so we use it directly
-        if self.model_type == "medsam2":
-            self.medsam2_predictor1 = SAM2ImagePredictor(self.m1)
+        # MedSAM2 baseline uses the training-consistent forward (medsam2_baseline_predict)
+        # rather than SAM2ImagePredictor, so no predictor is created here.
 
     # ---------------------------- public --------------------
     def run(self) -> Dict:
@@ -622,12 +673,15 @@ class EditWorkloadTester:
             else:
                 # Mode A: use center slice GT for all slices; Mode B center: use its own GT
                 if self.ai_mode == "A":
-                    # Mode A: resize center slice mask to current slice size, then extract box (like simulation_v3)
+                    # Mode A: derive the box from the adjacent-toward-center slice's GT
                     center_idx = len(slices) // 2
-                    center_mk_path = os.path.join(mk_dir, slices[center_idx])
-                    center_mask_uint8 = np.array(Image.open(center_mk_path).convert("L"))
-                    center_mask_resized = cv2.resize(center_mask_uint8, (W, H), interpolation=cv2.INTER_NEAREST)
-                    box_prompt = medsam_extract_box_from_mask(center_mask_resized)
+                    if idx == center_idx:
+                        ref_mk_idx = center_idx
+                    else:
+                        ref_mk_idx = idx - 1 if idx > center_idx else idx + 1
+                    ref_mk_path = os.path.join(mk_dir, slices[ref_mk_idx])
+                    ref_mask_uint8 = np.array(Image.open(ref_mk_path).convert("L"))
+                    box_prompt = medsam_extract_box_from_mask(ref_mask_uint8)
                 else:
                     current_mask_uint8 = np.array(Image.open(mk_path).convert("L"))
                     box_prompt = medsam_extract_box_from_mask(current_mask_uint8)
@@ -687,10 +741,15 @@ class EditWorkloadTester:
                 # Mode A: use center slice GT for all slices
                 # Mode B center slice: use its own GT
                 if self.ai_mode == "A":
+                    # Mode A: derive the box from the adjacent-toward-center slice's GT
                     center_idx = len(slices) // 2
-                    center_mk_path = os.path.join(mk_dir, slices[center_idx])
-                    center_mask_uint8 = np.array(Image.open(center_mk_path).convert("L"))
-                    box_prompt = medsam2_extract_box_from_mask(center_mask_uint8, image_size=512)
+                    if idx == center_idx:
+                        ref_mk_idx = center_idx
+                    else:
+                        ref_mk_idx = idx - 1 if idx > center_idx else idx + 1
+                    ref_mk_path = os.path.join(mk_dir, slices[ref_mk_idx])
+                    ref_mask_uint8 = np.array(Image.open(ref_mk_path).convert("L"))
+                    box_prompt = medsam2_extract_box_from_mask(ref_mask_uint8, image_size=512)
                 else:
                     current_mask_uint8 = np.array(Image.open(mk_path).convert("L"))
                     box_prompt = medsam2_extract_box_from_mask(current_mask_uint8, image_size=512)
@@ -748,10 +807,18 @@ class EditWorkloadTester:
                     # Resize back to original size
                     pred_np = cv2.resize(pred_np, (W, H), interpolation=cv2.INTER_NEAREST)
             else:
-                # Standard MedSAM2: use predictor
-                predictor = self.medsam2_predictor1
-                pred_np = medsam2_inference(predictor, img_rgb, box_prompt)
-                pred_np = pred_np.astype(np.float32)  # Already binary [0,1]
+                # Standard MedSAM2 (model1): training-consistent forward
+                if self.ai_mode == "A":
+                    center_idx = len(slices) // 2
+                    if idx == center_idx:
+                        ref_mk_idx = center_idx
+                    else:
+                        ref_mk_idx = idx - 1 if idx > center_idx else idx + 1
+                    prompt_mask = np.array(Image.open(os.path.join(mk_dir, slices[ref_mk_idx])).convert("L"))
+                else:
+                    prompt_mask = np.array(Image.open(mk_path).convert("L"))
+                pred_np = medsam2_baseline_predict(model, ct_path, prompt_mask, H, W, self.dev)
+                pred_np = pred_np.astype(np.float32)
 
         # Compute metrics (use original GT size)
         metrics = compute_all_metrics(pred_np, gt_np)
@@ -1010,7 +1077,6 @@ if __name__ == "__main__":
             # Lazy import — only the `medsam2` conda env has sam2/hydra/omegaconf installed.
             sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../foundation_models/medsam2'))
             from sam2.build_sam import build_sam2
-            from sam2.sam2_image_predictor import SAM2ImagePredictor
             from training.model.medsam2_with_trace import MedSAM2_with_TRACE
             from training.model.trace import TRACE as medsam2_TRACE
 
