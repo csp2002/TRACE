@@ -132,8 +132,7 @@ if __name__ == '__main__':
         args.save_folder = os.path.join('./2D_data', args.data)
     # Per-dataset preprocessing parameters: intensity clip range, foreground
     # mean/std, axis order, target class id, and the canonical raw-data
-    # subdirectory name. Intensity clip ranges are listed in Table 2 of the
-    # main text and are baked in so the user does not need to recompute them.
+    # subdirectory name. Intensity clip ranges are fixed per dataset.
     # The data_prefix default is only used when the user does not pass
     # --data_prefix on the CLI.
     if args.data == 'kits':

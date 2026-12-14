@@ -346,7 +346,7 @@ def medsam2_extract_box_from_mask(mask_np: np.ndarray, image_size: int = 512) ->
 @torch.no_grad()
 def medsam2_baseline_predict(model, ct_path, prompt_mask, H, W, device):
     """
-    MedSAM2 baseline inference using the training-consistent forward pass.
+    Baseline MedSAM2 forward: single mask, box prompt.
 
     Args:
         model: SAM2Base model instance (fine-tuned baseline)
@@ -387,7 +387,7 @@ def medsam2_baseline_predict(model, ct_path, prompt_mask, H, W, device):
     else:
         box = np.array([xs.min(), ys.min(), xs.max(), ys.max()], dtype=np.float32)
 
-    # --- forward (VanillaMedSAM2, training-consistent) ---
+    # --- forward (single mask, box prompt) ---
     B = input_image.shape[0]
     backbone_out = model.forward_image(input_image)
     _, vision_feats, _, feat_sizes = model._prepare_backbone_features(backbone_out)
@@ -460,9 +460,6 @@ class EditWorkloadTester:
         self.model_type = model_type.lower()
         assert self.ai_mode in ["A", "B"], f"ai_mode must be 'A' or 'B', got {ai_mode}"
         assert self.model_type in ["traditional", "medsam", "medsam2"], f"model_type must be 'traditional', 'medsam', or 'medsam2', got {model_type}"
-        
-        # MedSAM2 baseline uses the training-consistent forward (medsam2_baseline_predict)
-        # rather than SAM2ImagePredictor, so no predictor is created here.
 
     # ---------------------------- public --------------------
     def run(self) -> Dict:

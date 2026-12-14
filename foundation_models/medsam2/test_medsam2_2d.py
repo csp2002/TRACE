@@ -212,7 +212,7 @@ def main():
         "--seed",
         type=int,
         default=0,
-        help="Random seed for reproducibility"
+        help="Random seed for the box widening (the draws also depend on --batch_size and --num_workers)"
     )
     parser.add_argument(
         "--use_trace",
@@ -236,7 +236,7 @@ def main():
 
     device = torch.device(args.device)
 
-    # Seed all RNGs for reproducibility (box jitter uses random/numpy).
+    # Seed the RNGs (the box widening draws from Python's random).
     import random
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -300,8 +300,8 @@ def main():
         avg_iou, avg_dice = eval_model_trace(model, test_dataloader, device, image_size=args.image_size)
         num_samples_for_log = len(test_dataset)
     else:
-        # Baseline path: VanillaMedSAM2 wrapper scored via MedSAM2_2D_Dataset.
-        # The dataset handles the reference lookup (including neighbor) correctly.
+        # Baseline path: VanillaMedSAM2 wrapper scored via MedSAM2_2D_Dataset,
+        # which looks up the reference slice for either protocol.
         model = VanillaMedSAM2(sam2_model)
         model = model.to(device)
         model.eval()

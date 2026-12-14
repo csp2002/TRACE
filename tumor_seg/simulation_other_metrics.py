@@ -346,7 +346,7 @@ def medsam2_extract_box_from_mask(mask_np: np.ndarray, image_size: int = 512) ->
 @torch.no_grad()
 def medsam2_baseline_predict(model, ct_path, prompt_mask, H, W, device):
     """
-    MedSAM2 baseline inference with the forward pass used during training.
+    Baseline MedSAM2 forward: single mask, box prompt.
 
     Single-mask decoder output prompted by the bounding rectangle of all
     foreground pixels of `prompt_mask` on the 512 grid.  Image: skimage
@@ -392,7 +392,7 @@ def medsam2_baseline_predict(model, ct_path, prompt_mask, H, W, device):
     else:
         box = np.array([xs.min(), ys.min(), xs.max(), ys.max()], dtype=np.float32)
 
-    # --- forward (VanillaMedSAM2, training-consistent) ---
+    # --- forward (single mask, box prompt) ---
     B = input_image.shape[0]
     backbone_out = model.forward_image(input_image)
     _, vision_feats, _, feat_sizes = model._prepare_backbone_features(backbone_out)
@@ -977,8 +977,9 @@ class DoctorSimTester:
                     # Resize back to original size
                     pred_np = cv2.resize(pred_np, (W, H), interpolation=cv2.INTER_NEAREST)
             else:
-                # Baseline MedSAM2: box from the neighbour's accepted
-                # prediction (Mode A chain) or from own GT (center / Mode B).
+                # Baseline MedSAM2: in the Mode A chain, box from the
+                # neighbour's prediction if it was accepted, else from its GT;
+                # center slice (Mode A or B): box from own GT.
                 if self.ai_mode == "A" and ref_idx is not None:
                     if accepted_status[ref_idx]:
                         ref_mask_for_box = initial_masks[ref_idx]
