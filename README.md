@@ -1,4 +1,6 @@
-# TRACE: Tumor contouring Refinement via Annotation-Conditioned Enhancement
+# Reusing routine clinician annotations to guide AI assisted tumor contouring from correction to collaboration
+
+Code for TRACE (Tumor contouring Refinement via Annotation-Conditioned Enhancement).
 
 ## 1. Repository layout
 
