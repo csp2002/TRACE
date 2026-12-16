@@ -146,7 +146,7 @@ def forward_with_box(model, images, boxes, image_size=512, multimask_output=True
 
 def compute_loss(pred_masks, pred_ious, gt_masks, num_objects, weight_dict=None):
     """
-    Compute the loss (focal loss + dice loss, paper-configured ratio 20:1).
+    Compute the loss (focal loss + dice loss, weighted 20:1).
     
     Args:
         pred_masks: (B, M, H, W) predicted mask logits (multimask)
@@ -162,8 +162,8 @@ def compute_loss(pred_masks, pred_ious, gt_masks, num_objects, weight_dict=None)
 
     if weight_dict is None:
         weight_dict = {
-            "loss_mask": 20.0,  # focal-loss weight (paper: 20)
-            "loss_dice": 1.0,   # dice-loss weight (paper: 1)
+            "loss_mask": 20.0,  # focal-loss weight
+            "loss_dice": 1.0,   # dice-loss weight
         }
     
     # Broadcast gt_masks to match the multimask output
@@ -337,31 +337,31 @@ def main():
         "--batch_size",
         type=int,
         default=8,
-        help="Batch size (default: 8 as in paper)"
+        help="Batch size (default: 8)"
     )
     parser.add_argument(
         "--num_epochs",
         type=int,
         default=70,
-        help="Number of training epochs (default: 70 as in paper)"
+        help="Number of training epochs (default: 70)"
     )
     parser.add_argument(
         "--lr",
         type=float,
         default=5e-5,
-        help="Learning rate for non-image-encoder components (default: 5e-5 as in paper)"
+        help="Learning rate for non-image-encoder components (default: 5e-5)"
     )
     parser.add_argument(
         "--vision_lr",
         type=float,
         default=3e-5,
-        help="Learning rate for image encoder (default: 3e-5 as in paper)"
+        help="Learning rate for image encoder (default: 3e-5)"
     )
     parser.add_argument(
         "--weight_decay",
         type=float,
         default=0.01,
-        help="Weight decay (default: 0.01 as in paper)"
+        help="Weight decay (default: 0.01)"
     )
     parser.add_argument(
         "--num_workers",
@@ -456,9 +456,6 @@ def main():
             refine_iters=args.refine_iters,
             detach_between_iters=True,
         )
-        # build_sam2 already placed sam2_model on `device`, but the freshly-
-        # constructed refinement_module sits on CPU. Move the whole wrapper so
-        # both halves of MedSAM2_with_TRACE share the training device.
         model = model.to(device)
         if args.freeze_sam2:
             for p in model.sam2_model.parameters():
@@ -474,9 +471,7 @@ def main():
     print(f"Total parameters: {total_params / 1e6:.2f}M")
     print(f"Trainable parameters: {trainable_params / 1e6:.2f}M")
     
-    # Create the dataset.
-    # 2D_data lives at the repo root; anchor to this file so the script works
-    # regardless of cwd (the README example does `cd foundation_models/medsam2` first).
+    # Create the dataset (2D_data/ is in the repository root)
     _data_root = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), '..', '..', '2D_data'
     )

@@ -20,7 +20,6 @@ import json
 from PIL import Image
 import math
 import copy
-from vit_seg_modeling_resnet_skip import ResNetV2, ResNetV3
 class Dataset_middle(Dataset):   #use middle slice GT to extract box prompt, middle slice as reference
     def __init__(self, base_dir, mode):
         
@@ -75,7 +74,6 @@ class Dataset_middle(Dataset):   #use middle slice GT to extract box prompt, mid
             img_3c = image[:,:,:3]
         else:
             img_3c = image
-        # if x != self.output_size[0] or y != self.output_size[1]:
         img_1024 = transform.resize(
             img_3c, (1024, 1024), order=3, preserve_range=True, anti_aliasing=True
         ).astype(np.uint8)
@@ -125,8 +123,6 @@ class Dataset_middle(Dataset):   #use middle slice GT to extract box prompt, mid
                 mode="constant",
                 anti_aliasing=False,
             )
-        # y_indices, x_indices = np.where(ref_mask_1024 > 0)
-        
         y_indices, x_indices = np.where(ref_mask_1024 > 0)
             
         x_min, x_max = np.min(x_indices), np.max(x_indices)
@@ -142,7 +138,6 @@ class Dataset_middle(Dataset):   #use middle slice GT to extract box prompt, mid
             ref_img_3c = ref_image[:,:,:3]
         else:
             ref_img_3c = ref_image
-        # if x != self.output_size[0] or y != self.output_size[1]:
         ref_img_1024 = transform.resize(
             ref_img_3c, (1024, 1024), order=3, preserve_range=True, anti_aliasing=True
         ).astype(np.uint8)
@@ -160,9 +155,7 @@ class Dataset_middle(Dataset):   #use middle slice GT to extract box prompt, mid
         y_min = max(0, y_min - random.randint(0, self.bbox_shift))
         y_max = min(H, y_max + random.randint(0, self.bbox_shift))
         bboxes = np.array([x_min, y_min, x_max, y_max])
-            # Use the second-to-last directory name as case_name
-       
-        # Print every key in the sample dict
+
         return (
             torch.tensor(img_1024).float(),
             torch.tensor(mask_1024[None, :, :]).float(),
@@ -244,7 +237,7 @@ class Dataset_neighbor(Dataset):   # use NEIGHBOR slice GT to extract box prompt
             mask, (1024, 1024), order=0, preserve_range=True, mode="constant", anti_aliasing=False
         )
 
-        # ========== [CHANGED] pull the reference from the neighbor JSON ==========
+        # --- reference slice from the neighbor JSON ---
         case_num, slice_num = mask_path.split('/')[-2:]  # case_num=patient, slice_num=filename
 
         if case_num not in self.ref_map:
@@ -321,9 +314,7 @@ class Dataset_neighbor(Dataset):   # use NEIGHBOR slice GT to extract box prompt
             img_name,
         )
 class MedSAM_Wrapper(nn.Module):
-    """Vanilla MedSAM (no TRACE refinement) — the baseline model. Mirrors the
-    MedSAM_Wrapper used by the simulation drivers, and matches a finetuned MedSAM
-    checkpoint that has no `refinement.*` weights."""
+    """Baseline MedSAM (no TRACE refinement)."""
     def __init__(self, image_encoder, mask_decoder, prompt_encoder):
         super().__init__()
         self.image_encoder = image_encoder
@@ -390,9 +381,9 @@ class LinearAlign(nn.Module):
         return self.bn(self.conv(x))
 def compute_conf_and_pyramid(ref_mask, ref_gt, w_g=0.7, detach=True):
     """
-    ref_mask: (B,1,224,224) probability (foreground channel)
-    ref_gt:   (B,1,224,224)  {0,1}
-    return: (conf_112, conf_56, conf_28); three scales
+    ref_mask: (B,1,1024,1024) probability (foreground channel)
+    ref_gt:   (B,1,1024,1024) {0,1}
+    return: confidence maps at the three decoder scales (512, 256 and 128 pixels)
     """
     eps = 1e-6
     p = ref_mask.clamp(eps, 1 - eps)
@@ -401,14 +392,14 @@ def compute_conf_and_pyramid(ref_mask, ref_gt, w_g=0.7, detach=True):
     # Entropy-based confidence (1 - normalized entropy)
     H = -(p*torch.log(p) + (1-p)*torch.log(1-p))          # [0, log2]
     conf_ent = 1.0 - (H / (torch.log(torch.tensor(2.0, device=p.device))))
-    conf = torch.clamp(w_g * conf_gt + (1 - w_g) * conf_ent, 0.0, 1.0)  # (B,1,224,224)
+    conf = torch.clamp(w_g * conf_gt + (1 - w_g) * conf_ent, 0.0, 1.0)  # (B,1,1024,1024)
     if detach:
         conf = conf.detach()
 
-    conf_112 = F.interpolate(conf, size=(512,512), mode='bilinear', align_corners=True)
-    conf_56  = F.interpolate(conf, size=(256,256),   mode='bilinear', align_corners=True)
-    conf_28  = F.interpolate(conf, size=(128,128),   mode='bilinear', align_corners=True)
-    return conf_112, conf_56, conf_28
+    conf_512 = F.interpolate(conf, size=(512,512), mode='bilinear', align_corners=True)
+    conf_256 = F.interpolate(conf, size=(256,256), mode='bilinear', align_corners=True)
+    conf_128 = F.interpolate(conf, size=(128,128), mode='bilinear', align_corners=True)
+    return conf_512, conf_256, conf_128
 class Decoder_AlignPlusConf(nn.Module):
     def __init__(self):
         super().__init__()
@@ -429,35 +420,35 @@ class Decoder_AlignPlusConf(nn.Module):
         self.dec1 = Conv2dReLU(256, 64, kernel_size=3, padding=1)
 
         self.final_up = nn.Upsample(scale_factor=2, mode='bilinear', align_corners=True)
-        self.out_conv = nn.Conv2d(64, 1, kernel_size=1)   # 1 output channel (MedSAM uses a single-channel mask, not 2 classes)
+        self.out_conv = nn.Conv2d(64, 1, kernel_size=1)   # single-channel mask logits
 
     def forward(self, t1, t2, t3, x_tar, r1, r2, r3, x_ref=None, confs=None):
-        assert confs is not None and len(confs) == 3, "need confs=(conf_112, conf_56, conf_28)"
-        conf_112, conf_56, conf_28 = confs
+        assert confs is not None and len(confs) == 3, "need confs=(conf_512, conf_256, conf_128)"
+        conf_512, conf_256, conf_128 = confs
 
-        x = self.init_fuse(x_tar)                        #(B,1024,64,64) -> (B,512,64,64)    # (B,512,14,14)
+        x = self.init_fuse(x_tar)                        # (B,512,64,64)
 
-        x = self.up3(x)                                  # (B,512,64,64) -> (B,512,128,128)                # (B,512,28,28)
-        t3a = self.t_align3(t3); r3a = self.r_align3(r3) # (B,512,128,128) -> (B,512,128,128)  # (B,512,28,28)
-        r3_use = r3a * conf_28
-        x = self.dec3(torch.cat([x, t3a, r3_use], dim=1))# -> (B,256,28,28)
+        x = self.up3(x)                                  # (B,512,128,128)
+        t3a = self.t_align3(t3); r3a = self.r_align3(r3) # (B,512,128,128)
+        r3_use = r3a * conf_128
+        x = self.dec3(torch.cat([x, t3a, r3_use], dim=1))# -> (B,256,128,128)
 
-        x = self.up2(x)                                  # (B,256,56,56)
+        x = self.up2(x)                                  # (B,256,256,256)
         t2a = self.t_align2(t2); r2a = self.r_align2(r2)
-        r2_use = r2a * conf_56
-        x = self.dec2(torch.cat([x, t2a, r2_use], dim=1))# -> (B,128,56,56)
+        r2_use = r2a * conf_256
+        x = self.dec2(torch.cat([x, t2a, r2_use], dim=1))# -> (B,128,256,256)
 
-        x = self.up1(x)                                  # (B,128,112,112)
+        x = self.up1(x)                                  # (B,128,512,512)
         t1a = self.t_align1(t1); r1a = self.r_align1(r1)
-        r1_use = r1a * conf_112
-        x = self.dec1(torch.cat([x, t1a, r1_use], dim=1))# -> (B,64,112,112)
+        r1_use = r1a * conf_512
+        x = self.dec1(torch.cat([x, t1a, r1_use], dim=1))# -> (B,64,512,512)
 
-        x = self.final_up(x)                             # (B,64,224,224)
+        x = self.final_up(x)                             # (B,64,1024,1024)
         return self.out_conv(x)
 from timm import create_model
 class InputAdapter(nn.Module):
     """Project the n-channel [pred, image(, gt)] tensor down to 3 channels so the full ImageNet-pretrained backbone can be reused.
-       Architecture: Conv3x3 -> BN -> GELU -> Conv1x1 (light and stable).
+       Architecture: Conv3x3 -> BN -> GELU -> Conv1x1.
     """
     def __init__(self, in_ch, mid_ch=16, out_ch=3, use_bn=True, use_act=True):
         super().__init__()
@@ -473,9 +464,9 @@ class ResNetEncoderAligned(nn.Module):
     """
     Use timm's ResNet (resnet18 here) as the backbone,
     and project it into the interface the original decoder expects:
-      x        = (B, 1024, 14, 14)   <- projected from layer3 (14x14) to 1024 channels
-      features = [ (B,512,28,28), (B,256,56,56), (B,64,112,112) ]
-                 ^    layer2         ^ layer1         ^ stem (upsampled)
+      x        = (B, 1024, 64, 64)   <- projected from layer3 to 1024 channels
+      features = [ (B,512,128,128), (B,256,256,256), (B,64,512,512) ]
+                 ^    layer2          ^ layer1          ^ stem
     """
     def __init__(self, variant='resnet18', in_chans=3, pretrained=True, keep_rgb_weights=None):
         super().__init__()
@@ -484,39 +475,38 @@ class ResNetEncoderAligned(nn.Module):
         self.input_proj = InputAdapter(in_chans, out_ch=3) if keep_rgb_weights else None
         backbone_in = 3 if keep_rgb_weights else in_chans
 
-        # Key: variant is set to resnet18
         self.backbone = create_model(
             variant,
             pretrained=pretrained,
             features_only=True,
-            out_indices=(0, 1, 2, 3),  # [112, 56, 28, 14]
+            out_indices=(0, 1, 2, 3),  # [512, 256, 128, 64]
             in_chans=backbone_in
         )
         chs = [fi['num_chs'] for fi in self.backbone.feature_info]  # resnet18: [64, 64, 128, 256]
 
         # Align channels with what the decoder expects
-        self.to_064_112 = nn.Conv2d(chs[0],  64, 1, bias=False)    # stem(112) → 64
-        self.to_256_56  = nn.Conv2d(chs[1], 256, 1, bias=False)    # layer1(56) → 256
-        self.to_512_28  = nn.Conv2d(chs[2], 512, 1, bias=False)    # layer2(28) → 512
-        self.to_1024_14 = nn.Conv2d(chs[3], 1024,1, bias=False)    # layer3(14) → 1024
+        self.to_064_112 = nn.Conv2d(chs[0],  64, 1, bias=False)    # stem
+        self.to_256_56  = nn.Conv2d(chs[1], 256, 1, bias=False)    # layer1
+        self.to_512_28  = nn.Conv2d(chs[2], 512, 1, bias=False)    # layer2
+        self.to_1024_14 = nn.Conv2d(chs[3], 1024,1, bias=False)    # layer3
 
     def forward(self, x):
         if self.input_proj is not None:
             x = self.input_proj(x)           # n -> 3 (only when reusing the 3-channel pretrained weights)
-        f112, f56, f28, f14 = self.backbone(x)  # timm ordering: [112,56,28,14]
+        f512, f256, f128, f64 = self.backbone(x)  # [512, 256, 128, 64]
 
-        # 112：stem → 64
-        f112 = self.to_064_112(f112)
-        # 56：layer1 → 256
-        f56  = self.to_256_56(f56)
-        # 28：layer2 → 512
-        f28  = self.to_512_28(f28)
-        # 14: layer3 -> 1024 (used as the bottleneck x)
-        x14  = self.to_1024_14(f14)
+        # stem -> 64 channels
+        f512 = self.to_064_112(f512)
+        # layer1 -> 256 channels
+        f256  = self.to_256_56(f256)
+        # layer2 -> 512 channels
+        f128  = self.to_512_28(f128)
+        # layer3 -> 1024 channels (used as the bottleneck x)
+        x64  = self.to_1024_14(f64)
 
-        # Decoder expects order [512@28, 256@56, 64@112]
-        features = [f28, f56, f112]
-        return x14, features
+        # Decoder expects order [512@128, 256@256, 64@512]
+        features = [f128, f256, f512]
+        return x64, features
 class target_encoder_resnet(nn.Module):
     def __init__(self, config, img_size=1024, in_chans=2, variant='resnet18', pretrained=True):
         super().__init__()
@@ -529,7 +519,7 @@ class reference_encoder_resnet(nn.Module):
         self.enc = ResNetEncoderAligned(variant=variant, in_chans=in_chans,
                                         pretrained=pretrained, keep_rgb_weights=False)
     def forward(self, x): return self.enc(x)
-class TRACE(nn.Module):   #
+class TRACE(nn.Module):
     def __init__(self, config, img_size=1024, num_classes=2, zero_head=False, vis=False, pretrained=True):
         super(TRACE, self).__init__()
         self.num_classes = num_classes
@@ -542,16 +532,16 @@ class TRACE(nn.Module):   #
         self.config = config
 
     def forward(self, target, reference):
-        # Reference input = [ref_image, ref_mask, ref_gt], shape (B,3,224,224)
-        ref_mask = reference[:, 1:2]   # (B,1,224,224)
-        ref_gt   = reference[:, 2:3]   # (B,1,224,224)
+        # Reference input = [ref_image, ref_mask, ref_gt], shape (B,3,1024,1024)
+        ref_mask = reference[:, 1:2]   # (B,1,1024,1024)
+        ref_gt   = reference[:, 2:3]   # (B,1,1024,1024)
         x_tar, features_tar = self.target_encoder(target)
         x_ref, features_ref = self.reference_encoder(reference)
-        conf_112, conf_56, conf_28 = compute_conf_and_pyramid(ref_mask, ref_gt, w_g=0.7, detach=True)
+        conf_512, conf_256, conf_128 = compute_conf_and_pyramid(ref_mask, ref_gt, w_g=0.7, detach=True)
         logits = self.decoder(
             features_tar[2], features_tar[1], features_tar[0], x_tar,
             features_ref[2], features_ref[1], features_ref[0], x_ref,
-            confs=(conf_112, conf_56, conf_28)
+            confs=(conf_512, conf_256, conf_128)
 )
 
         
@@ -581,7 +571,6 @@ class MedSAM_with_TRACE(nn.Module):
     def forward(self, image, box, ref_image, ref_gt):
         image_embedding, features = self.image_encoder(image)  # (B, 256, 64, 64)
         ref_image_embedding, ref_features = self.image_encoder(ref_image)  # (B, 256, 64, 64)
-        # f0, f1, f2 = features  # bs,64,64,768
         # do not compute gradients for prompt encoder
         with torch.no_grad():
             box_torch = torch.as_tensor(box, dtype=torch.float32, device=image.device)
@@ -624,10 +613,10 @@ class MedSAM_with_TRACE(nn.Module):
         )
         ori_mask = torch.sigmoid(ori_res_masks)  # (bs, 1, 1024, 1024)
         ref_mask = torch.sigmoid(ori_res_ref_masks)
-        target_image = torch.cat([image[:,0:1,:,:], ori_mask], dim=1)  #bs,2,224,224
-        ref_3ch = torch.cat([ref_image[:,0:1,:,:], ref_mask, ref_gt], dim=1)  #bs,3,224,224
+        target_image = torch.cat([image[:,0:1,:,:], ori_mask], dim=1)  # (B,2,1024,1024)
+        ref_3ch = torch.cat([ref_image[:,0:1,:,:], ref_mask, ref_gt], dim=1)  # (B,3,1024,1024)
         preds_all = []  
-        final_pred = self.refinement(target_image, ref_3ch)  #bs,2,224,224
+        final_pred = self.refinement(target_image, ref_3ch)  # (B,1,1024,1024)
         preds_all.append(final_pred)
 
         for it in range(1, max(1, self.refine_iters) ):
@@ -638,9 +627,7 @@ class MedSAM_with_TRACE(nn.Module):
                 next_mask = next_mask.detach()
 
             target_2ch = torch.cat([image[:,0:1,:,:], next_mask], dim=1)      # (B,2,H,W)
-            # Reference typically stays unchanged; if you want to update ref_pred too, swap ref_mask for the iterated logits_ref
-            # Keep ref_3ch unchanged here:
-            # ref_3ch = torch.cat([ref_image_raw, ref_mask, ref_gt], dim=1)
+            # The reference input stays the same in every iteration
 
             final_pred = self.refinement(target_2ch, ref_3ch)
             preds_all.append(final_pred)

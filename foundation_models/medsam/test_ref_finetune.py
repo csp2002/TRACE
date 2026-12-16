@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-train the image encoder and mask decoder
-freeze prompt image encoder
-test the model trained with reference mask
+Evaluate a trained MedSAM or MedSAM + TRACE model on the test slices.
 """
 
 import numpy as np
@@ -55,7 +53,7 @@ parser.add_argument(
 )
 parser.add_argument(
     "--use_trace", action="store_true", default=False,
-    help="Load a MedSAM + TRACE checkpoint (model2). Without this flag, load baseline MedSAM (model1).",
+    help="Evaluate MedSAM + TRACE; default is baseline MedSAM.",
 )
 parser.add_argument("--model_type", type=str, default="vit_b")
 
@@ -65,7 +63,7 @@ parser.add_argument(
 parser.add_argument("--ckpt_path", type=str, default="")
 parser.add_argument("--work_dir", type=str, default="./work_dir")
 parser.add_argument("--device", type=str, default="cuda:0")
-parser.add_argument('--ref', type=str, default='neighbor', choices=['largest','neighbor','middle'], help='choose the reference slice')
+parser.add_argument('--ref', type=str, default='neighbor', choices=['neighbor','middle'], help='choose the reference slice')
 args = parser.parse_args()
 
 # Auto-construct task_name (mirror train_one_gpu.py).
@@ -141,8 +139,7 @@ def main():
 
     
 
-    # Anchor 2D_data/ to the repo root (relative to this file) so the script
-    # works regardless of cwd.
+    # 2D_data/ is in the repository root
     _data_root = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), '..', '..', '2D_data'
     )
@@ -180,7 +177,7 @@ def main():
             outputs = medsam_model(image, boxes_np, ref_img, ref_gt)
             medsam_pred = outputs['final']
         else:
-            # Baseline MedSAM (no TRACE refinement): box-prompted forward returns the mask.
+            # Baseline MedSAM
             medsam_pred = medsam_model(image, boxes_np)
         medsam_pred = torch.sigmoid(medsam_pred)
         final_pred = medsam_pred > 0.5

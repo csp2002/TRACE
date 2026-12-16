@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Refinement module for MedSAM2 + TRACE variant
-Bundles the add-on module (TRACE) and its dependencies.
+TRACE refinement module for MedSAM2.
 """
 
 import torch
@@ -78,7 +77,7 @@ def compute_conf_and_pyramid(ref_mask, ref_gt, w_g=0.7, detach=True):
 
 class InputAdapter(nn.Module):
     """Project the n-channel [pred, image(, gt)] tensor down to 3 channels so the full ImageNet-pretrained backbone can be reused.
-       Architecture: Conv3x3 -> BN -> GELU -> Conv1x1 (light and stable).
+       Architecture: Conv3x3 -> BN -> GELU -> Conv1x1.
     """
     def __init__(self, in_ch, mid_ch=16, out_ch=3, use_bn=True, use_act=True):
         super().__init__()
@@ -115,7 +114,6 @@ class ResNetEncoderAligned(nn.Module):
         self.input_proj = InputAdapter(in_chans, out_ch=3) if keep_rgb_weights else None
         backbone_in = 3 if keep_rgb_weights else in_chans
 
-        # Key: variant is set to resnet18
         self.backbone = create_model(
             variant,
             pretrained=pretrained,

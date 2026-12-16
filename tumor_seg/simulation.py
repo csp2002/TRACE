@@ -321,7 +321,7 @@ def medsam2_baseline_predict(model, ct_path, prompt_mask, H, W, device):
 
 # ==================== core tester =========================
 
-class DoctorSimTester:
+class ClinicianSimTester:
     """
     data_root structure:
         data_root/
@@ -458,7 +458,7 @@ class DoctorSimTester:
 
         final_masks: List[np.ndarray] = [None] * n
         initial_masks: List[np.ndarray] = [None] * n
-        accepted_status: List[bool] = [False] * n  # Track accept/reject status for each slice (for option 3)
+        accepted_status: List[bool] = [False] * n  # accept/reject status of each slice
 
         manual = 0
         first_manual = 0
@@ -618,7 +618,7 @@ class DoctorSimTester:
             "first_manual": first_manual,
         }
 
-    # ---------- helper: run inference + doctor decision -----
+    # ---------- helper: run inference + clinician decision -----
     def _infer_slice(
         self,
         idx: int,
@@ -735,7 +735,7 @@ class DoctorSimTester:
                 ref_gt_tensor = torch.from_numpy(ref_mask_resized).float().unsqueeze(0).unsqueeze(0).to(self.dev)  # (1, 1, 1024, 1024)
                 
                 # Scale box to 1024x1024
-                # box_prompt is [[x, y, x+w, y+h]] in original coordinates
+                # box_prompt is [[x_min, y_min, x_max, y_max]] in original coordinates
                 box_1024 = box_prompt / np.array([W, H, W, H]) * 1024  # (1, 4)
                 # MedSAM_with_TRACE expects numpy array format (1, 4) like test_ref_finetune.py
                 # Ensure box_np is (1, 4) format, not (4,)
@@ -797,7 +797,7 @@ class DoctorSimTester:
             img_rgb, H, W = medsam2_prep_img(ct_path)
 
             if need_ref:
-                # Box prompt for the +TRACE arm: accepted prediction or GT.
+                # Box prompt for mode B: accepted prediction or GT.
                 if accepted_status[ref_idx]:
                     ref_mask_for_box = initial_masks[ref_idx]
                     if ref_mask_for_box.max() <= 1.0:
@@ -811,7 +811,6 @@ class DoctorSimTester:
                 box_prompt = medsam2_extract_box_from_mask(ref_mask_uint8, image_size=512)
 
             if need_ref:
-                # Model2 (MedSAM2_with_TRACE): direct forward call
                 # MedSAM2_with_TRACE: direct forward call
                 ref_name = slices[ref_idx]
                 ref_ct_path = os.path.join(ct_dir, ref_name)
@@ -1157,7 +1156,7 @@ if __name__ == "__main__":
 
         
         # Model1: standard MedSAM (neighbor version, no TRACE)
-        # Wrap with MedSAM_Wrapper (like test_vanilla_finetune.py)
+        # Wrap with MedSAM_Wrapper
         model1 = MedSAM_Wrapper(
             image_encoder=sam_model1.image_encoder,
             mask_decoder=sam_model1.mask_decoder,
@@ -1293,7 +1292,7 @@ if __name__ == "__main__":
             th_dir = os.path.join(out_dir, f"mode{m}", f"{th:.2f}")
             os.makedirs(th_dir, exist_ok=True)
 
-            tester = DoctorSimTester(
+            tester = ClinicianSimTester(
                 data_root=root_path,
                 model1=model1,
                 model2=model2,

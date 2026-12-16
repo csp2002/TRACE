@@ -83,7 +83,6 @@ class MedFormer_ours(nn.Module):
         self.refinement_module = TRACE()
         self.refine_iters = refine_iters
         self.detach_between_iters = detach_between_iters
-        # self.refinement_module.load_from(weights=np.load(config_small.pretrained_path))
 
     def forward(self, x,  x_ref, ref_gt):  #x: bs,1,224,224
         
@@ -111,9 +110,7 @@ class MedFormer_ours(nn.Module):
                 next_mask = next_mask.detach()
 
             target_2ch = torch.cat([x, next_mask], dim=1)      # (B,2,H,W)
-            # Reference typically stays unchanged; if you want to update ref_pred too, swap ref_mask for the iterated logits_ref
-            # Keep ref_3ch unchanged here:
-            # ref_3ch = torch.cat([ref_image_raw, ref_mask, ref_gt], dim=1)
+            # The reference input stays the same in every iteration
 
             final_pred = self.refinement_module(target_2ch, ref_image)
             preds_all.append(final_pred)

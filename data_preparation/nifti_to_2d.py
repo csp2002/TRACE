@@ -33,7 +33,6 @@ def _process_split(args, split_name, d_split):
         seg_path = seg_files[i]
         img = nib.load(img_path).get_fdata().astype(np.float32).transpose(args.spatial_index)
         seg = nib.load(seg_path).get_fdata().astype(np.float32).transpose(args.spatial_index)
-        # Sanity-check that the image and segmentation shapes match; warn if they don't
         assert img.shape == seg.shape, f"shape mismatch: {img.shape} vs {seg.shape}"
         img[np.isnan(img)] = 0
         seg[np.isnan(seg)] = 0
@@ -85,12 +84,12 @@ if __name__ == '__main__':
         "--data", default=None, type=str, choices=["kits", "pancreas", "lits", "colon"]
     )
     parser.add_argument(
-        "--data_prefix",   #folder to save checkpoints
+        "--data_prefix",   # root folder of the raw NIfTI files
         default='',
         type=str,
     )
     parser.add_argument(
-        "--save_folder",   #folder to save datasets
+        "--save_folder",   # folder to save the 2D dataset
         default="",
         type=str,
     )
@@ -101,68 +100,32 @@ if __name__ == '__main__':
         choices=["train", "val", "test"],
         help="Which splits in split.pkl to convert (default: all three).",
     )
-    parser.add_argument(
-        "--intensity_range",
-        default=(-45,227),
-        type=tuple,
-    )
-    parser.add_argument(
-        "--global_mean",
-        default=60.34786,
-        type=float,
-    )
-    parser.add_argument(
-        "--global_std",
-        default=50.526666,
-        type=float,
-    )
-    parser.add_argument(   # index used to convert to DHW
-        "--spatial_index",
-        default=[0,1,2],
-        type=list,
-    )
-    parser.add_argument(
-        "--target_class",
-        default=2,
-        type=int,
-    )
     args = parser.parse_args()
     # Default save folder if user didn't pass one explicitly.
     if not args.save_folder:
         args.save_folder = os.path.join('./2D_data', args.data)
-    # Per-dataset preprocessing parameters: intensity clip range, foreground
-    # mean/std, axis order, target class id, and the canonical raw-data
-    # subdirectory name. Intensity clip ranges are fixed per dataset.
-    # The data_prefix default is only used when the user does not pass
-    # --data_prefix on the CLI.
+    # Per-dataset preprocessing parameters: intensity clip range, axis order
+    # (to depth, height, width), tumor label and default raw-data folder.
     if args.data == 'kits':
         args.intensity_range = (-52, 269)
-        args.global_mean = 60.514008
-        args.global_std = 55.836348
         args.spatial_index = [0, 1, 2]
         args.target_class = 2
         if not args.data_prefix:
             args.data_prefix = 'kits23'
     elif args.data == 'pancreas':
         args.intensity_range = (-42, 195)
-        args.global_mean = 71.919696
-        args.global_std = 57.146912
         args.spatial_index = [2, 1, 0]
         args.target_class = 2
         if not args.data_prefix:
             args.data_prefix = 'Task07_Pancreas'
     elif args.data == 'lits':
         args.intensity_range = (-46, 164)
-        args.global_mean = 60.456020
-        args.global_std = 40.840413
         args.spatial_index = [2, 1, 0]
         args.target_class = 2
         if not args.data_prefix:
             args.data_prefix = 'LITS17'
     elif args.data == 'colon':
         args.intensity_range = (-30, 166)
-        args.global_mean = 64.836747
-        args.global_std = 32.622727
         args.spatial_index = [2, 1, 0]
         args.target_class = 1
         if not args.data_prefix:

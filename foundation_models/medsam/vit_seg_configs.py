@@ -131,7 +131,6 @@ def get_h14_config():
 
 
 
-# added, for smaller segmentation
 def get_r18_s16_config():
     """Returns the ResNet18 + ViT‑S/16 configuration (lightweight hybrid backbone)."""
     config = get_s16_config()                     # Inherit the small ViT config
@@ -146,8 +145,6 @@ def get_r18_s16_config():
     config.classifier = 'seg'
     config.pretrained_path = \
         '../model/vit_checkpoint/imagenet21k/R18+ViT-S_16.npz'
-    # config.decoder_channels = (128, 64, 32, 16)   # Smaller decoder
-    # config.skip_channels   = [256, 128, 64, 16]   # Matches ResNet-18 outputs
     config.decoder_channels = (256, 128, 64, 16)
     config.skip_channels = [512, 256, 64, 16]
     config.n_classes = 2
@@ -167,7 +164,7 @@ def get_s16_config():
     config.transformer = ml_collections.ConfigDict()
     config.transformer.mlp_dim   = 1536
     config.transformer.num_heads = 6
-    config.transformer.num_layers = 8             # 12 also works; we shrink further here
+    config.transformer.num_layers = 8
     config.transformer.attention_dropout_rate = 0.0
     config.transformer.dropout_rate            = 0.1
 

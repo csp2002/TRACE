@@ -115,7 +115,7 @@ class Dataset_middle(Dataset):   # use middle slice as reference image
         image_path = self.image_paths[idx]
         mask_path  = self.mask_paths[idx]
 
-        # ---- Original loading + normalization + resize (unchanged) ----
+        # ---- Load, normalize and resize the current slice ----
         image = np.array(Image.open(image_path).convert("L"), dtype=np.float32)
         mask  = np.array(Image.open(mask_path).convert("L"), dtype=np.float32)
         image = (image - image.min()) / (image.max() - image.min() + 1e-8)
@@ -124,7 +124,7 @@ class Dataset_middle(Dataset):   # use middle slice as reference image
         image = zoom(image, (224 / x, 224 / y), order=3)
         mask  = zoom(mask,  (224 / x, 224 / y), order=0)
 
-        # ========== [CHANGED] reference is selected from the middle-slice JSON ==========
+        # ---- Reference slice from the middle-slice JSON ----
         patient = os.path.basename(os.path.dirname(image_path))   # CT/<patient>/<file>
         ref_image_path, ref_mask_path = image_path, mask_path     # default fallback: use the current slice
 
@@ -142,7 +142,7 @@ class Dataset_middle(Dataset):   # use middle slice as reference image
                 ref_mask_path = cand_msk
             else:
                 print(f"[WARN] middle-slice not found: {cand_msk}. Will fall back to current slice.")
-        # Load the reference and apply the same preprocessing (unchanged)
+        # ---- Load the reference and apply the same preprocessing ----
         ref_image = np.array(Image.open(ref_image_path).convert("L"), dtype=np.float32)
         ref_mask  = np.array(Image.open(ref_mask_path).convert("L"), dtype=np.float32)
         ref_image = (ref_image - ref_image.min()) / (ref_image.max() - ref_image.min() + 1e-8)
@@ -210,7 +210,7 @@ class Dataset_neighbor(Dataset):   # use NEIGHBOR slice as reference image (from
         image_path = self.image_paths[idx]
         mask_path  = self.mask_paths[idx]
 
-        # ---- Original loading + normalization + resize (unchanged) ----
+        # ---- Load, normalize and resize the current slice ----
         image = np.array(Image.open(image_path).convert("L"), dtype=np.float32)
         mask  = np.array(Image.open(mask_path).convert("L"), dtype=np.float32)
         image = (image - image.min()) / (image.max() - image.min() + 1e-8)
@@ -219,7 +219,7 @@ class Dataset_neighbor(Dataset):   # use NEIGHBOR slice as reference image (from
         image = zoom(image, (224 / x, 224 / y), order=3)
         mask  = zoom(mask,  (224 / x, 224 / y), order=0)
 
-        # ========== [CHANGED] reference is selected from the neighbor-slice JSON (per slice) ==========
+        # ---- Reference slice from the neighbor-slice JSON (per slice) ----
         patient = os.path.basename(os.path.dirname(image_path))   # CT/<patient>/<file>
         slice_fname = os.path.basename(image_path)
 
@@ -245,7 +245,7 @@ class Dataset_neighbor(Dataset):   # use NEIGHBOR slice as reference image (from
                 f"  ref_mask_path={ref_mask_path}"
             )
 
-        # ---- Load the reference and apply the same preprocessing (unchanged) ----
+        # ---- Load the reference and apply the same preprocessing ----
         ref_image = np.array(Image.open(ref_image_path).convert("L"), dtype=np.float32)
         ref_mask  = np.array(Image.open(ref_mask_path).convert("L"), dtype=np.float32)
         ref_image = (ref_image - ref_image.min()) / (ref_image.max() - ref_image.min() + 1e-8)

@@ -36,16 +36,11 @@ def trainer_tumor(args, model, snapshot_path):
     else:
         raise ValueError("--ref must be 'middle' or 'neighbor', got %r" % args.ref)
     GenCls = RandomGenerator_ref
-    # Train uses random augmentation; val mirrors the test pipeline (resize only,
-    # no flips/rotations) so the best-checkpoint selection signal is deterministic.
+    # Random augmentation for training; validation only resizes, as in testing.
     train_transform = transforms.Compose([GenCls(output_size=[args.img_size, args.img_size], augment=True)])
     val_transform = transforms.Compose([GenCls(output_size=[args.img_size, args.img_size], augment=False)])
     db_train = DatasetCls(base_dir=args.root_path, transform=train_transform, mode='train')
-    # In this repo's 2D_data layout the split is encoded in the directory path
-    # (.../<dataset>/{train,val,test}/...), and the Dataset classes build paths
-    # straight from base_dir without inserting `mode`. So to read the held-out
-    # val split we must point base_dir at the sibling val/ directory rather than
-    # rely on mode='val' (which would otherwise re-read the train slices).
+    # 2D_data/<dataset>/{train,val,test}: the validation split is the sibling folder val/.
     val_base_dir = os.path.join(os.path.dirname(os.path.normpath(args.root_path)), 'val')
     try:
         db_val = DatasetCls(base_dir=val_base_dir, transform=val_transform, mode='val')
@@ -72,7 +67,7 @@ def trainer_tumor(args, model, snapshot_path):
     writer = SummaryWriter(snapshot_path + '/log')
     iter_num = 0
     max_epoch = args.max_epochs
-    max_iterations = args.max_epochs * len(trainloader)  # max_epoch = max_iterations // len(trainloader) + 1
+    max_iterations = args.max_epochs * len(trainloader)
     logging.info("{} iterations per epoch. {} max iterations ".format(len(trainloader), max_iterations))
     best_performance = 0.0
     best_val_loss = float('inf')

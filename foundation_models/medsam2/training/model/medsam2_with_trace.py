@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-MedSAM2 + TRACE model with adds-on refinement module + iterative refinement + deep supervision
+MedSAM2 + TRACE: iterative refinement with deep supervision.
 """
 
 import torch
@@ -9,10 +9,7 @@ from training.model.trace import TRACE
 
 
 class MedSAM2_with_TRACE(torch.nn.Module):
-    """
-    MedSAM2 with the TRACE add-on module.
-    Bundles iterative refinement and deep supervision.
-    """
+    """MedSAM2 with the TRACE refinement module."""
     def __init__(
         self,
         sam2_model,
@@ -154,10 +151,9 @@ class MedSAM2_with_TRACE(torch.nn.Module):
         
         # 3. Prepare the input for the refinement module
         # target: [image, ori_mask] -> (B, 2, H, W)
-        # Note: images are RGB; take the first channel as grayscale (or convert)
+        # The slices are grayscale: one channel is enough
         if images.shape[1] == 3:
-            # Convert to grayscale (mean across channels or take the first one)
-            target_image = images[:, 0:1, :, :]  # use the first channel as grayscale
+            target_image = images[:, 0:1, :, :]
         else:
             target_image = images
         
@@ -185,7 +181,7 @@ class MedSAM2_with_TRACE(torch.nn.Module):
             
             target_2ch = torch.cat([target_image, next_mask], dim=1)  # (B, 2, H, W)
             
-            # Reference stays unchanged
+            # The reference input stays the same in every iteration
             final_pred = self.refinement(target_2ch, ref_3ch)
             preds_all.append(final_pred)
         

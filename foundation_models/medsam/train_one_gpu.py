@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-train the image encoder and mask decoder
-freeze prompt image encoder
-finetune MedSAM + TRACE refinement (with reference mask)
+Train MedSAM or MedSAM + TRACE (the prompt encoder is frozen).
 """
 
 import numpy as np
@@ -74,18 +72,14 @@ parser.add_argument(
 )
 parser.add_argument(
     "--use_trace", action="store_true", default=False,
-    help="Train MedSAM with the TRACE refinement add-on (model2). Without this flag, train baseline MedSAM (model1).",
+    help="Train MedSAM + TRACE; default is baseline MedSAM.",
 )
 parser.add_argument("--model_type", type=str, default="vit_b")
 parser.add_argument(
     "-checkpoint", type=str, default="medsam_vit_b.pth",
-    help="Architecture seed; loaded via segment_anything's sam_model_registry. "
-         "Default is the MedSAM-finetuned ckpt itself (shape-compatible with SAM ViT-B). "
-         "The MedSAM weights are reloaded with strict=False right after via --pretrain_model_path, "
-         "so this just avoids the upstream Facebook-AI download prompt that fires when the basename "
-         "is 'sam_vit_b_01ec64.pth' and the file is missing.",
+    help="Checkpoint used to build the ViT-B model.",
 )
-parser.add_argument("--pretrain_model_path", type=str, default="medsam_vit_b.pth")
+parser.add_argument("--pretrain_model_path", type=str, default="medsam_vit_b.pth", help="Pretrained MedSAM weights.")
 parser.add_argument("--work_dir", type=str, default="./work_dir")
 # train
 parser.add_argument("--num_epochs", type=int, default=80)
@@ -107,7 +101,7 @@ parser.add_argument(
 )
 parser.add_argument("--device", type=str, default="cuda:0")
 parser.add_argument("--freeze", action="store_true", default=False, help="freeze MedSAM")
-parser.add_argument('--ref', type=str, default='neighbor', choices=['largest','neighbor','middle'], help='choose the reference slice')
+parser.add_argument('--ref', type=str, default='neighbor', choices=['neighbor','middle'], help='choose the reference slice')
 args = parser.parse_args()
 
 # Auto-construct task_name to match the layout simulation.py expects:
@@ -128,7 +122,6 @@ if args.use_wandb:
             "model_type": args.model_type,
         },
     )
-# (optional wandb monitoring is gated by --use_wandb above)
 args.task_name = args.task_name + "-" + args.data
 run_id = datetime.now().strftime("%Y%m%d-%H%M")
 model_save_path = join(args.work_dir, args.task_name + "-" + run_id)
@@ -189,10 +182,8 @@ def main():
             sum(p.numel() for p in medsam_model.parameters() if p.requires_grad) / 1e6
         )
     )
-    #
 
     trainable_params = [p for p in medsam_model.parameters() if p.requires_grad]
-    #print number of trainable parameters
     optimizer = torch.optim.AdamW(
         trainable_params, lr=args.lr, weight_decay=args.weight_decay
     )
@@ -205,10 +196,7 @@ def main():
     losses = []
     best_loss = 1e10
 
-    # 2D_data/ lives at the repo root; anchor paths to this file so the script
-    # works regardless of where the user runs it from (e.g., README example
-    # does `cd foundation_models/medsam` first, which broke the old relative
-    # './2D_data/...' paths).
+    # 2D_data/ is in the repository root
     _data_root = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), '..', '..', '2D_data'
     )
@@ -276,7 +264,6 @@ def main():
             else:
                 
                 if args.use_trace:
-                    # medsam_pred, ori_mask, ref_mask = medsam_model(image, boxes_np, ref_img, ref_gt)
                     outputs = medsam_model(image, boxes_np, ref_img, ref_gt)
 
 
@@ -287,7 +274,7 @@ def main():
                         loss_ce += ce_loss(logits_i, gt2D.float())
                     loss = loss_seg + loss_ce
                 else:
-                    # Baseline MedSAM (no TRACE refinement): box-prompted forward returns the mask.
+                    # Baseline MedSAM
                     medsam_pred = medsam_model(image, boxes_np)
                     loss = seg_loss(medsam_pred, gt2D) + ce_loss(medsam_pred, gt2D.float())
                 loss.backward()

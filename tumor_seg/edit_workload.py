@@ -36,27 +36,6 @@ def _resolve_ckpt(path):
     return best if os.path.exists(best) else path
 
 
-def compute_edit_ratio(pred: np.ndarray, gt: np.ndarray) -> float:
-    """
-    Compute edit ratio: (FP + FN) / GT_area
-    pred, gt: (H, W), binary masks (0 or 1)
-    """
-    pred_bin = (pred > 0.5).astype(np.float32)
-    gt_bin = (gt > 0.5).astype(np.float32)
-    
-    # FP: predicted as 1 but GT is 0
-    fp = np.sum((pred_bin == 1) & (gt_bin == 0))
-    # FN: predicted as 0 but GT is 1
-    fn = np.sum((pred_bin == 0) & (gt_bin == 1))
-    
-    gt_area = np.sum(gt_bin)
-    if gt_area == 0:
-        # If GT is empty, use total pixels as denominator
-        return (fp + fn) / (pred.shape[0] * pred.shape[1])
-    
-    return (fp + fn) / gt_area
-
-
 def _binary(arr: np.ndarray) -> np.ndarray:
     if isinstance(arr, torch.Tensor):
         arr = arr.detach().cpu().numpy()
@@ -121,9 +100,12 @@ def hd95(pred: np.ndarray, gt: np.ndarray) -> float:
     return max(float(np.percentile(d_p_to_g, 95)), float(np.percentile(d_g_to_p, 95)))
 
 
+# Edit-effort metrics
+EDIT_METRICS = [("sdsc", "Surface Dice (2 px)"), ("hd95", "HD95 (px)"), ("fn_rate", "FN rate"), ("fp_rate", "FP rate")]
+
+
 def compute_all_metrics(pred: np.ndarray, gt: np.ndarray) -> Dict[str, float]:
     return {
-        'edit_ratio': compute_edit_ratio(pred, gt),
         'dice': dice_np(pred, gt),
         'sdsc': sdsc_2px(pred, gt),
         'fn_rate': fn_rate_metric(pred, gt),
@@ -208,7 +190,7 @@ def medsam_extract_box_from_mask(mask_np: np.ndarray) -> np.ndarray:
     return box_prompt
 
 
-# MedSAM wrapper class (for model1), same as simulation_v3.py
+# MedSAM wrapper class (for model1), same as in simulation.py
 class MedSAM_Wrapper(nn.Module):
     """Wrapper for standard MedSAM model (model1)"""
     def __init__(self, image_encoder, mask_decoder, prompt_encoder):
@@ -509,12 +491,8 @@ class EditWorkloadTester:
                 "per_slice": all_metrics_list,
             }
 
-        print(
-            f"\n>>> DONE (Mode {self.ai_mode}). "
-            f"total_slices = {summary['total_slices']}, "
-            f"avg_edit_ratio = {summary['avg_metrics'].get('edit_ratio', 0):.4f}, "
-            f"avg_dice = {summary['avg_metrics'].get('dice', 0):.4f} <<<\n"
-        )
+        avg = ", ".join(f"{k} = {summary['avg_metrics'].get(k, float('nan')):.4f}" for k, _ in EDIT_METRICS)
+        print(f"\n>>> DONE (Mode {self.ai_mode}). total_slices = {summary['total_slices']}, {avg} <<<\n")
 
         return summary
 
@@ -620,7 +598,7 @@ class EditWorkloadTester:
         # Get GT mask at original resolution (all model types)
         gt_np = np.array(Image.open(mk_path).convert("L"), dtype=np.float32) / 255.0
 
-        # Skip slices with extremely small GT (≤ 3 pixels) to avoid degenerate edit ratios
+        # Skip slices with at most 3 tumor pixels
         gt_bin = (gt_np > 0.5).astype(np.float32)
         if np.sum(gt_bin) <= 3:
             return None
@@ -660,7 +638,7 @@ class EditWorkloadTester:
             img_1024_tensor, H, W = medsam_prep_img(ct_path)
             img_1024_tensor = img_1024_tensor.to(self.dev)
             
-            # Get box prompt (same logic as simulation_v3.py)
+            # Get box prompt
             if need_ref:
                 # Mode B: use reference slice's GT for box_prompt
                 ref_name = slices[ref_idx]
@@ -728,7 +706,7 @@ class EditWorkloadTester:
             img_rgb, H, W = medsam2_prep_img(ct_path)
 
             if need_ref:
-                # Box prompt for the +TRACE arm: reference slice's GT.
+                # Box prompt for mode B: reference slice's GT.
                 ref_name = slices[ref_idx]
                 ref_mk_path = os.path.join(mk_dir, ref_name)
                 ref_mask_uint8 = np.array(Image.open(ref_mk_path).convert("L"))
@@ -1202,7 +1180,7 @@ if __name__ == "__main__":
         csv_path = os.path.join(save_base, f"{dataset}_per_slice.csv")
         if per_slice_all:
             fieldnames = ["patient_id", "slice_name", "mode",
-                          "edit_ratio", "dice", "sdsc", "fn_rate", "fp_rate", "hd95"]
+                          "dice", "sdsc", "fn_rate", "fp_rate", "hd95"]
             with open(csv_path, "w", newline="") as f:
                 writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
                 writer.writeheader()
@@ -1242,47 +1220,29 @@ if __name__ == "__main__":
             fcntl.flock(lock_f, fcntl.LOCK_UN)
     print(f"\nResults saved to: {json_path}\n")
     
-    # Plot bar charts
-    metric_name = "edit_ratio"  # Currently only one metric, but easy to extend
-    
-    # Plot for each dataset
-    for dataset in datasets:
-        if dataset not in all_results:
-            continue
-            
-        mode_a_value = all_results[dataset]["A"].get(metric_name, 0)
-        mode_b_value = all_results[dataset]["B"].get(metric_name, 0)
-        
-        plt.figure(figsize=(6, 5))
-        plt.bar(["Mode A", "Mode B"], [mode_a_value, mode_b_value], width=0.6, color=['#3498db', '#e74c3c'])
-        plt.ylabel("Edit Ratio", fontsize=12)
-        plt.title(f"{args.model_name} on {dataset}", fontsize=14)
-        plt.grid(True, axis='y', linestyle='--', linewidth=0.5, alpha=0.6)
-        
-        out_png = os.path.join(save_base, f"{dataset}_edit_workload.png")
-        out_pdf = os.path.join(save_base, f"{dataset}_edit_workload.pdf")
-        plt.savefig(out_png, dpi=200, bbox_inches="tight")
-        plt.savefig(out_pdf, bbox_inches="tight")
-        plt.close()
-        print(f"Saved plot for {dataset}: {out_png}")
-    
-    # Plot average across all datasets
-    avg_mode_a = np.mean([all_results[d]["A"].get(metric_name, 0) for d in datasets if d in all_results])
-    avg_mode_b = np.mean([all_results[d]["B"].get(metric_name, 0) for d in datasets if d in all_results])
-    
-    plt.figure(figsize=(6, 5))
-    plt.bar(["Mode A", "Mode B"], [avg_mode_a, avg_mode_b], width=0.6, color=['#3498db', '#e74c3c'])
-    plt.ylabel("Edit Ratio", fontsize=12)
-    plt.title(f"{args.model_name} Average", fontsize=14)
-    plt.grid(True, axis='y', linestyle='--', linewidth=0.5, alpha=0.6)
-    
-    out_png = os.path.join(save_base, "average_edit_workload.png")
-    out_pdf = os.path.join(save_base, "average_edit_workload.pdf")
-    plt.savefig(out_png, dpi=200, bbox_inches="tight")
-    plt.savefig(out_pdf, bbox_inches="tight")
-    plt.close()
-    print(f"Saved average plot: {out_png}")
-    
+    # Plot bar charts: one panel per metric
+    def _plot(results_a, results_b, title, stem):
+        fig, axes = plt.subplots(1, len(EDIT_METRICS), figsize=(3.2 * len(EDIT_METRICS), 4))
+        for ax, (key, label) in zip(axes, EDIT_METRICS):
+            ax.bar(["Mode A", "Mode B"], [results_a.get(key, np.nan), results_b.get(key, np.nan)],
+                   width=0.6, color=['#3498db', '#e74c3c'])
+            ax.set_title(label, fontsize=12)
+            ax.grid(True, axis='y', linestyle='--', linewidth=0.5, alpha=0.6)
+        fig.suptitle(title, fontsize=14)
+        fig.tight_layout()
+        for ext in ("png", "pdf"):
+            fig.savefig(os.path.join(save_base, f"{stem}.{ext}"), dpi=200, bbox_inches="tight")
+        plt.close(fig)
+        print(f"Saved plot: {os.path.join(save_base, stem)}.png")
+
+    done = [d for d in datasets if d in all_results]
+    for dataset in done:
+        _plot(all_results[dataset]["A"], all_results[dataset]["B"], f"{args.model_name} on {dataset}", f"{dataset}_edit_workload")
+
+    # Average across all datasets
+    avg_a, avg_b = ({k: np.mean([all_results[d][mode].get(k, np.nan) for d in done]) for k, _ in EDIT_METRICS} for mode in ("A", "B"))
+    _plot(avg_a, avg_b, f"{args.model_name} average", "average_edit_workload")
+
     print("\n" + "="*60)
     print("All done!")
     print("="*60)

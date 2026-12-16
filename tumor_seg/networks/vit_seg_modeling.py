@@ -12,9 +12,8 @@ from torch.nn import CrossEntropyLoss, Dropout, Softmax, Linear, Conv2d, LayerNo
 from torch.nn.modules.utils import _pair
 from scipy import ndimage
 from . import vit_seg_configs as configs
-from .vit_seg_modeling_resnet_skip import ResNetV2, ResNetV3, ResNetV4, ResNetV5, DualEncoderWithInteraction
+from .vit_seg_modeling_resnet_skip import ResNetV2
 import torch.nn.functional as F
-from torchvision.ops import deform_conv2d
 import math
 logger = logging.getLogger(__name__)
 ATTENTION_Q = "MultiHeadDotProductAttention_1/query"
@@ -484,7 +483,7 @@ class Decoder_AlignPlusConf(nn.Module):
 from timm import create_model
 class InputAdapter(nn.Module):
     """Project the n-channel [pred, image(, gt)] tensor down to 3 channels so the full ImageNet-pretrained backbone can be reused.
-       Architecture: Conv3x3 -> BN -> GELU -> Conv1x1 (light and stable).
+       Architecture: Conv3x3 -> BN -> GELU -> Conv1x1.
     """
     def __init__(self, in_ch, mid_ch=16, out_ch=3, use_bn=True, use_act=True):
         super().__init__()
@@ -502,7 +501,7 @@ class ResNetEncoderAligned(nn.Module):
     and project it into the interface the original decoder expects:
       x        = (B, 1024, 14, 14)   <- projected from layer3 (14x14) to 1024 channels
       features = [ (B,512,28,28), (B,256,56,56), (B,64,112,112) ]
-                 ^    layer2         ^ layer1         ^ stem (upsampled)
+                 ^    layer2         ^ layer1         ^ stem
     """
     def __init__(self, variant='resnet18', in_chans=3, pretrained=True, keep_rgb_weights=None):
         super().__init__()
@@ -511,7 +510,6 @@ class ResNetEncoderAligned(nn.Module):
         self.input_proj = InputAdapter(in_chans, out_ch=3) if keep_rgb_weights else None
         backbone_in = 3 if keep_rgb_weights else in_chans
 
-        # Key: variant is set to resnet18
         self.backbone = create_model(
             variant,
             pretrained=pretrained,
@@ -522,23 +520,23 @@ class ResNetEncoderAligned(nn.Module):
         chs = [fi['num_chs'] for fi in self.backbone.feature_info]  # resnet18: [64, 64, 128, 256]
 
         # Align channels with what the decoder expects
-        self.to_064_112 = nn.Conv2d(chs[0],  64, 1, bias=False)    # stem(112) → 64
-        self.to_256_56  = nn.Conv2d(chs[1], 256, 1, bias=False)    # layer1(56) → 256
-        self.to_512_28  = nn.Conv2d(chs[2], 512, 1, bias=False)    # layer2(28) → 512
-        self.to_1024_14 = nn.Conv2d(chs[3], 1024,1, bias=False)    # layer3(14) → 1024
+        self.to_064_112 = nn.Conv2d(chs[0],  64, 1, bias=False)    # stem
+        self.to_256_56  = nn.Conv2d(chs[1], 256, 1, bias=False)    # layer1
+        self.to_512_28  = nn.Conv2d(chs[2], 512, 1, bias=False)    # layer2
+        self.to_1024_14 = nn.Conv2d(chs[3], 1024,1, bias=False)    # layer3
 
     def forward(self, x):
         if self.input_proj is not None:
             x = self.input_proj(x)           # n -> 3 (only when reusing the 3-channel pretrained weights)
         f112, f56, f28, f14 = self.backbone(x)  # timm ordering: [112,56,28,14]
 
-        # 112：stem → 64
+        # stem -> 64 channels
         f112 = self.to_064_112(f112)
-        # 56：layer1 → 256
+        # layer1 -> 256 channels
         f56  = self.to_256_56(f56)
-        # 28：layer2 → 512
+        # layer2 -> 512 channels
         f28  = self.to_512_28(f28)
-        # 14: layer3 -> 1024 (used as the bottleneck x)
+        # layer3 -> 1024 channels (used as the bottleneck x)
         x14  = self.to_1024_14(f14)
 
         # Decoder expects order [512@28, 256@56, 64@112]
@@ -556,7 +554,7 @@ class reference_encoder_resnet(nn.Module):
         self.enc = ResNetEncoderAligned(variant=variant, in_chans=in_chans,
                                         pretrained=pretrained, keep_rgb_weights=False)
     def forward(self, x): return self.enc(x)
-class TRACE(nn.Module):   #
+class TRACE(nn.Module):
     def __init__(self,  img_size=224, num_classes=2, pretrained=True):
         super(TRACE, self).__init__()
         self.num_classes = num_classes
@@ -599,7 +597,6 @@ class TransUNet_ours(nn.Module):
         self.refinement_module = TRACE(config_small)
         self.refine_iters = refine_iters
         self.detach_between_iters = detach_between_iters
-        # self.refinement_module.load_from(weights=np.load(config_small.pretrained_path))
 
     def forward(self, x,  x_ref, ref_gt):  #x: bs,1,224,224
         ori_image = x
@@ -638,15 +635,11 @@ class TransUNet_ours(nn.Module):
                 next_mask = next_mask.detach()
 
             target_2ch = torch.cat([ori_image, next_mask], dim=1)      # (B,2,H,W)
-            # Reference typically stays unchanged; if you want to update ref_pred too, swap ref_mask for the iterated logits_ref
-            # Keep ref_3ch unchanged here:
-            # ref_3ch = torch.cat([ref_image_raw, ref_mask, ref_gt], dim=1)
+            # The reference input stays the same in every iteration
 
             final_pred = self.refinement_module(target_2ch, ref_image)
             preds_all.append(final_pred)
         return {"final": final_pred, "iters": preds_all}
-
-        # return final_pred
 
     def load_from(self, weights):
         with torch.no_grad():

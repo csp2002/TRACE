@@ -35,11 +35,9 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--root_path', type=str,
                     default='', help='root dir for data')
 parser.add_argument('--dataset', type=str,
-                    default='', help='experiment_name')
+                    default='', help='dataset name: kits, lits, pancreas or colon')
 parser.add_argument('--num_classes', type=int,
                     default=2, help='output channel of network')
-parser.add_argument('--max_iterations', type=int,
-                    default=30000, help='maximum epoch number to train')
 parser.add_argument('--max_epochs', type=int,
                     default=150, help='maximum epoch number to train')
 parser.add_argument('--batch_size', type=int,
@@ -60,11 +58,7 @@ parser.add_argument('--vit_name', type=str,
 parser.add_argument('--vit_patches_size', type=int,
                     default=16, help='vit_patches_size, default is 16')
 parser.add_argument('--exp_name', type=str,
-                    default='TU', help='experiment_name')
-parser.add_argument('--freeze', 
-                    action='store_true', help='load and freeze the original fully trained TransUnet')
-parser.add_argument('--auxiliary_loss', action='store_true', help='whether to use auxiliary loss')
-parser.add_argument('--has_confidence', action='store_true', help='whether to use confidence map in refinement module')
+                    default='TU', help='model name, e.g. transunet, or transunet_ours for + TRACE')
 parser.add_argument('--deep_supervision', action='store_true', help='whether to use deep supervision')
 parser.add_argument('--ref', type=str, default='middle', choices=['neighbor', 'middle'], help='choose the reference slice')
 args = parser.parse_args()
@@ -106,8 +100,7 @@ if __name__ == "__main__":
         args.base_lr *= args.batch_size / 24
     args.num_classes = dataset_config[dataset_name]['num_classes']
     args.root_path = dataset_config[dataset_name]['root_path']
-    # args.list_dir = dataset_config[dataset_name]['list_dir']
-    
+
     args.is_pretrain = True
     # baseline (no `_ours`) trains without a reference slice → its checkpoint
     # path has no `_<ref>_` token. `_ours` variants do encode the ref protocol.
@@ -120,7 +113,6 @@ if __name__ == "__main__":
     snapshot_path += '_' + args.vit_name
     snapshot_path = snapshot_path + '_skip' + str(args.n_skip)
     snapshot_path = snapshot_path + '_vitpatch' + str(args.vit_patches_size) if args.vit_patches_size!=16 else snapshot_path
-    snapshot_path = snapshot_path+'_'+str(args.max_iterations)[0:2]+'k' if args.max_iterations != 30000 else snapshot_path
     snapshot_path = snapshot_path + '_epo' +str(args.max_epochs) if args.max_epochs != 30 else snapshot_path
     snapshot_path = snapshot_path+'_bs'+str(args.batch_size)
     snapshot_path = snapshot_path + '_lr' + str(args.base_lr) if args.base_lr != 0.01 else snapshot_path
@@ -146,39 +138,39 @@ if __name__ == "__main__":
         net = TransUNet_ours(config_vit, config_small, img_size=args.img_size, num_classes=config_vit.n_classes).cuda()
         print('Using TransUNet + TRACE')
     elif args.exp_name == 'medformer':
-        print('Using medformer baseline model')
+        print('Using baseline MedFormer')
         net = MedFormer(in_chan=1, num_classes=args.num_classes).cuda()
     elif args.exp_name == 'medformer_ours':
-        print('Using medformer + ours model')
+        print('Using MedFormer + TRACE')
         net = MedFormer_ours(in_chan=1, num_classes=args.num_classes).cuda()
     elif args.exp_name == 'attention_unet':
-        print('Using attention unet baseline model')
+        print('Using baseline AttentionUNet')
         net = AttentionUNet(in_ch=1, num_classes=args.num_classes).cuda()
     elif args.exp_name == 'attention_unet_ours':
-        print('Using attention unet + ours model')
+        print('Using AttentionUNet + TRACE')
         net = AttentionUNet_ours(in_ch=1, num_classes=args.num_classes).cuda()
     elif args.exp_name == 'unetpp':
-        print('Using unet++ baseline model')
+        print('Using baseline UNet++')
         net = UNetPlusPlus(in_ch=1, num_classes=args.num_classes).cuda()
     elif args.exp_name == 'unetpp_ours':
-        print('Using unet++ + ours model')
+        print('Using UNet++ + TRACE')
         net = UNetPlusPlus_ours(in_ch=1, num_classes=args.num_classes).cuda()
     elif args.exp_name == 'swin_unet':
-        print('Using swin unet baseline model')
+        print('Using baseline SwinUNet')
         net = SwinUnet(SwinUnet_config(), img_size=args.img_size, num_classes=args.num_classes).cuda()
         net.load_from(ensure_weight(_WEIGHT_URLS["swin_tiny"], _WEIGHT_PATHS["swin_tiny"]))
     elif args.exp_name == 'swin_unet_ours':
-        print('Using swin unet + ours model')
+        print('Using SwinUNet + TRACE')
         net = SwinUnet_ours(SwinUnet_config(), img_size=args.img_size, num_classes=args.num_classes).cuda()
         net.load_from(ensure_weight(_WEIGHT_URLS["swin_tiny"], _WEIGHT_PATHS["swin_tiny"]))
     elif args.exp_name == 'FAT_Net':
-        print('Using FAT_Net baseline model')
+        print('Using baseline FATNet')
         net = FAT_Net(n_channels=1, n_classes=args.num_classes).cuda()
     elif args.exp_name == 'FAT_Net_ours':
-        print('Using FAT_Net + ours model')
+        print('Using FATNet + TRACE')
         net = FATNet_ours(in_chan=1, num_classes=args.num_classes).cuda()
     elif args.exp_name == 'H2Former':
-        print('Using H2Former baseline model')
+        print('Using baseline H2Former')
         net = res34_swin_MS(image_size=args.img_size, num_class=args.num_classes).cuda()
         model_dict = net.state_dict()
         pre_dict = torch.load(ensure_weight(_WEIGHT_URLS["resnet34"], _WEIGHT_PATHS["resnet34"]))
@@ -186,7 +178,7 @@ if __name__ == "__main__":
         model_dict.update(matched_dict)
         net.load_state_dict(model_dict)
     elif args.exp_name == 'H2Former_ours':
-        print('Using H2Former + ours model')
+        print('Using H2Former + TRACE')
         net = H2Former_ours(img_size=args.img_size, num_classes=args.num_classes).cuda()
         model_dict = net.state_dict()
         pre_dict = torch.load(ensure_weight(_WEIGHT_URLS["resnet34"], _WEIGHT_PATHS["resnet34"]))
@@ -204,19 +196,5 @@ if __name__ == "__main__":
         
     num_params = sum(p.numel() for name, p in net.named_parameters()if 'refinement_module' in name )
     print('Number of parameters in refinement_module:', num_params/1e6, 'M')
-    if args.freeze:
-        ckpt_folder = snapshot_path.split('/')[-1]
-        args.exp_name + dataset_name + str(args.img_size)
-        ckpt_path = os.path.join('../model', 'TU'+ '_' + dataset_name + str(args.img_size), ckpt_folder, 'epoch_149.pth')
-        print('loading pretrained model from {}'.format(ckpt_path))
-        # Load the checkpoint into the net (non-strict)
-        net.load_state_dict(torch.load(ckpt_path), strict=False)
-        print(' Successfully loaded pretrained model from {}'.format(ckpt_path))
-        # Freeze parameters
-        for name, param in net.named_parameters():
-            if 'fusion' in name or 'refinement' in name:
-                param.requires_grad = True
-            else:
-                param.requires_grad = False
     trainer = {dataset_name: trainer_tumor,}
     trainer[dataset_name](args, net, snapshot_path)

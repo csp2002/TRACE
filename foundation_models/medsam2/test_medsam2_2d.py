@@ -69,16 +69,11 @@ def compute_metrics(pred, target, smooth=1e-6):
 
 
 
-class VanillaMedSAM2(torch.nn.Module):
-    """Baseline (no-refinement) wrapper for SAM2Base.
+class BaselineMedSAM2(torch.nn.Module):
+    """Baseline MedSAM2: single-mask output prompted by a bounding box.
 
-    Single-mask decoder output prompted by a bounding box.  Image encoder,
-    sam_prompt_encoder(boxes=...), mask decoder, bilinear upsample to
-    image_size.  The reference image and GT are accepted in the signature
-    (so eval_model_trace can call both arms uniformly) but ignored -- the
-    reference reaches the model only as the box prompt.
-
-    Returns a dict with "final" so the caller reads out["final"] for either arm.
+    The forward signature matches MedSAM2_with_TRACE; the reference image and
+    mask are not used (the reference enters only through the box prompt).
     """
 
     def __init__(self, sam2_model):
@@ -120,9 +115,8 @@ class VanillaMedSAM2(torch.nn.Module):
         return {"final": logits}
 
 
-def eval_model_trace(model, dataloader, device, image_size=512):
-    """Evaluate the MedSAM2 + TRACE wrapper model via the standard
-    MedSAM2_2D_Dataset DataLoader. Returns (avg_iou, avg_dice)."""
+def eval_model(model, dataloader, device, image_size=512):
+    """Evaluate a model on the test slices. Returns (avg_iou, avg_dice)."""
     model.eval()
     total_iou = 0.0
     total_dice = 0.0
@@ -212,7 +206,7 @@ def main():
         "--seed",
         type=int,
         default=0,
-        help="Random seed for the box widening (the draws also depend on --batch_size and --num_workers)"
+        help="Random seed for the box widening"
     )
     parser.add_argument(
         "--use_trace",
@@ -297,12 +291,11 @@ def main():
             pin_memory=True,
         )
         print(f"\n{'='*50}\nEvaluating MedSAM2 + TRACE on {args.data} ({args.ref_type})\n{'='*50}")
-        avg_iou, avg_dice = eval_model_trace(model, test_dataloader, device, image_size=args.image_size)
+        avg_iou, avg_dice = eval_model(model, test_dataloader, device, image_size=args.image_size)
         num_samples_for_log = len(test_dataset)
     else:
-        # Baseline path: VanillaMedSAM2 wrapper scored via MedSAM2_2D_Dataset,
-        # which looks up the reference slice for either protocol.
-        model = VanillaMedSAM2(sam2_model)
+        # Baseline MedSAM2
+        model = BaselineMedSAM2(sam2_model)
         model = model.to(device)
         model.eval()
         dataset_dir = os.path.join(_data_root, args.data)
@@ -323,7 +316,7 @@ def main():
             pin_memory=True,
         )
         print(f"\n{'='*50}\nEvaluating baseline MedSAM2 on {args.data} ({args.ref_type})\n{'='*50}")
-        avg_iou, avg_dice = eval_model_trace(model, test_dataloader, device, image_size=args.image_size)
+        avg_iou, avg_dice = eval_model(model, test_dataloader, device, image_size=args.image_size)
         num_samples_for_log = len(test_dataset)
     
     print(f"\n{'='*50}")

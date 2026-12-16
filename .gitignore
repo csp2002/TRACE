@@ -88,9 +88,9 @@ raw/
 processed/
 cache/
 
-# Raw dataset directories (MSD / KiTS default names; downloaded separately)
-Task01_LITS17/
-Task03_Pancreas/
+# Raw dataset directories (downloaded separately)
+LITS17/
+Task07_Pancreas/
 Task10_Colon/
 kits23/
 

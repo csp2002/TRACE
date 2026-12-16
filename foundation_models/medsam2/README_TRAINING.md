@@ -66,7 +66,7 @@ python test_medsam2_2d.py --data colon --ref_type neighbor --use_trace \
     --model_ckpt work_dir/MedSAM2-2D-with_TRACE-colon-neighbor/<timestamp>/best.pth
 ```
 
-Both arms are scored via `MedSAM2_2D_Dataset` and report mean Dice and IoU over the test slices.
+The script reports mean Dice and IoU over the test slices.
 
 ## Troubleshooting
 

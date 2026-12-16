@@ -82,8 +82,7 @@ def inference(args, model, test_save_path=None):
         total_iou += iou
         total_dice += dice
 
-        #save the image slice by slice, do not use test_single_volume
-        
+        # Save the prediction slice by slice
         if test_save_path is not None:
             save_folder = os.path.join(test_save_path, image_path[0].split('/')[-2])
             os.makedirs(save_folder, exist_ok=True)
@@ -108,12 +107,11 @@ def inference(args, model, test_save_path=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('--root_path', type=str,
-                        default='', help='root dir for validation volume data')  # for acdc volume_path=root_dir
+                        default='', help='root dir for data')
     parser.add_argument('--dataset', type=str,
-                        default='', help='experiment_name')
+                        default='', help='dataset name: kits, lits, pancreas or colon')
     parser.add_argument('--num_classes', type=int,
                         default=2, help='output channel of network')
-    parser.add_argument('--max_iterations', type=int,default=20000, help='maximum epoch number to train')
     parser.add_argument('--max_epochs', type=int, default=150, help='maximum epoch number to train')
     parser.add_argument('--batch_size', type=int, default=24,
                         help='batch_size per gpu')
@@ -127,12 +125,10 @@ if __name__ == "__main__":
     parser.add_argument('--seed', type=int, default=1234, help='random seed')
     parser.add_argument('--vit_patches_size', type=int, default=16, help='vit_patches_size, default is 16')
     parser.add_argument('--exp_name', type=str,
-                        default='TU', help='experiment_name')
-    parser.add_argument('--train_ref', type=str, default='middle', choices=['neighbor', 'middle'], help='choose the reference slice')
-    parser.add_argument('--test_ref', type=str, default='middle', choices=['neighbor', 'middle'], help='choose the reference slice')
-    parser.add_argument('--train_dataset', type=str, default=None, help='training dataset name for OOD testing (overrides --dataset in checkpoint path)')
-    parser.add_argument('--has_confidence', action="store_true", help='whether to use confidence map in refinement module')
-    parser.add_argument('--deep_supervision', action='store_true', help='whether to use deep supervision')
+                        default='TU', help='model name, e.g. transunet, or transunet_ours for + TRACE')
+    parser.add_argument('--train_ref', type=str, default='middle', choices=['neighbor', 'middle'], help='reference slice used in training')
+    parser.add_argument('--test_ref', type=str, default='middle', choices=['neighbor', 'middle'], help='reference slice used in testing')
+    parser.add_argument('--train_dataset', type=str, default=None, help='training dataset, for cross-dataset testing (default: the same as --dataset)')
     args = parser.parse_args()
     
     if not args.deterministic:
@@ -174,7 +170,7 @@ if __name__ == "__main__":
         raise ValueError("--test_ref must be 'middle' or 'neighbor', got %r" % args.test_ref)
     args.is_pretrain = True
     # name the same snapshot defined in train script!
-    # For OOD testing: --train_dataset overrides --dataset in checkpoint path
+    # Cross-dataset testing: --train_dataset selects the checkpoint
     ckpt_dataset = args.train_dataset if args.train_dataset else dataset_name
     # Mirror train.py: baseline has no `_<ref>_` token; `_ours` encodes train_ref.
     if '_ours' in args.exp_name:
@@ -239,14 +235,13 @@ if __name__ == "__main__":
 
     
     snapshot_name = snapshot_path.split('/')[-1]
-    # For OOD: append test dataset to log/save paths to avoid overwriting
-    ood_suffix = '_testOn_' + dataset_name if args.train_dataset else ''
-    log_folder = './test_log/test_log_' + args.exp + ood_suffix
+    # Cross-dataset testing: add the test dataset to the log and save paths
+    cross_suffix = '_testOn_' + dataset_name if args.train_dataset else ''
+    log_folder = './test_log/test_log_' + args.exp + cross_suffix
     os.makedirs(log_folder, exist_ok=True)
     logging.basicConfig(filename=log_folder + '/'+snapshot_name+".txt", level=logging.INFO, format='[%(asctime)s.%(msecs)03d] %(message)s', datefmt='%H:%M:%S')
     if args.is_save:
-        # args.test_save_dir = '../predictions'
-        test_save_path = os.path.join(args.test_save_dir, args.exp + ood_suffix, snapshot_name)
+        test_save_path = os.path.join(args.test_save_dir, args.exp + cross_suffix, snapshot_name)
         os.makedirs(test_save_path, exist_ok=True)
     else:
         test_save_path = None

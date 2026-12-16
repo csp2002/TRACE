@@ -28,14 +28,16 @@ Ready for training (tumor_seg/train.py) and simulation (tumor_seg/simulation.py)
 ### 2.1 Step 1: NIfTI → 2D PNG slices
 
 ```bash
-# Default example — converts MSD-Colon (extract Task10_Colon.tar into the repo root first).
-python -m data_preparation.nifti_to_2d \
-    --data        colon                 # one of: kits | lits | pancreas | colon
-    --data_prefix Task10_Colon          # raw NIfTI root; defaults to the canonical extracted folder name
-                                        # (kits23 / LITS17 / Task07_Pancreas / Task10_Colon)
-    --save_folder ./2D_data/colon       # output root; defaults to ./2D_data/<dataset>
-    --splits      train val test        # subset of {train, val, test}; default is all three
+# Example: MSD-Colon (extract Task10_Colon.tar into the repository root first)
+python -m data_preparation.nifti_to_2d --data colon
 ```
+
+| Option | Content |
+|---|---|
+| `--data` | `kits`, `lits`, `pancreas` or `colon` |
+| `--data_prefix` | root folder of the raw NIfTI files (default: `kits23`, `LITS17`, `Task07_Pancreas` or `Task10_Colon`) |
+| `--save_folder` | output folder (default: `./2D_data/<dataset>`) |
+| `--splits` | any of `train`, `val`, `test` (default: all three) |
 
 The split is read from the bundled [`data_preparation/splits/<dataset>/split.pkl`](splits/). Each entry maps `case_id -> (img_path, seg_path)`, with both paths relative to `--data_prefix`. The paths inside each split.pkl assume the dataset has been extracted into the canonical folder for its source archive — `Task10_Colon/` (MSD), `Task07_Pancreas/` (MSD), `LITS17/` (CodaLab LiTS17, both Training_Batch zips extracted into a single directory), `kits23/` (the KiTS23 dataset directory). Override via `--data_prefix` if you put the data elsewhere.
 
@@ -57,7 +59,7 @@ Resulting layout:
 
 ### 2.2 Step 2: Reference slice annotations
 
-TRACE and the simulation framework needs a "reference" slice per case. Two protocols:
+TRACE and the simulation framework need a reference slice. Two protocols:
 
 ```bash
 # Default — build reference-slice JSONs for the MSD-Colon 2D output produced above.

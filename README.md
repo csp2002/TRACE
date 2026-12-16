@@ -11,7 +11,7 @@ TRACE/
 │   ├── extract_middle_slice.py
 │   ├── extract_neighbor_slice.py
 │   └── data_and_weights.md          # dataset + checkpoint preparation guide
-├── tumor_seg/                       # 7 conventional models 
+├── tumor_seg/                       # 7 conventional models
 │   ├── networks/
 │   ├── datasets/
 │   ├── train.py
@@ -35,9 +35,9 @@ conda env create -f TRACE.yaml
 conda activate TRACE
 ```
 
-> **Note on the reference environment.** The seven conventional models use `TRACE.yaml` (Python 3.9, PyTorch 1.12.1, CUDA 11.3). MedSAM uses Python 3.10, PyTorch 2.5.1; MedSAM2 uses Python 3.12, PyTorch 2.5.1. All experiments were run on a Linux server with 8× NVIDIA RTX A6000 GPUs. On a different host, relaxing a few minor-version pins is expected and usually safe.
+`TRACE.yaml` covers the seven conventional models (Python 3.9, PyTorch 1.12.1, CUDA 11.3). MedSAM uses Python 3.10 and PyTorch 2.5.1, MedSAM2 uses Python 3.12 and PyTorch 2.5.1. All experiments were run on Linux with NVIDIA RTX A6000 GPUs.
 
-For the **MedSAM** environment, follow [bowang-lab/MedSAM](https://github.com/bowang-lab/MedSAM). For the **MedSAM2** environment, follow [bowang-lab/MedSAM2](https://github.com/bowang-lab/MedSAM2). After creating each, also `pip install timm einops ml-collections` (extra packages required by the TRACE add-on).
+For the **MedSAM** environment, follow [bowang-lab/MedSAM](https://github.com/bowang-lab/MedSAM). For the **MedSAM2** environment, follow [bowang-lab/MedSAM2](https://github.com/bowang-lab/MedSAM2). After creating each, also `pip install timm einops ml-collections` (extra packages required by TRACE).
 
 ## 3. Data and pretrained weights
 
@@ -150,7 +150,7 @@ python -m tumor_seg.simulation \
 
 Each slice's AI prediction is checked against GT at the Dice threshold. The driver sweeps thresholds and reports the rejection rate for **Mode A** (baseline alone) vs **Mode B** (baseline + TRACE). For MedSAM and MedSAM2, both modes derive the box prompt from the reference mask of the adjacent slice.
 
-A second entry point, `tumor_seg/simulation_other_metrics.py`, supports Surface DSC, FN/FP rate and HD95 as the accept/reject criterion in addition to Dice; it shares the CLI of `simulation.py` plus a `--metric` flag.
+A second entry point, `tumor_seg/simulation_other_metrics.py`, supports surface Dice, FN/FP rate and HD95 as the accept/reject criterion in addition to Dice; it shares the CLI of `simulation.py` plus a `--metric` flag.
 
 #### 4.3.2 Edit workload comparison
 
@@ -158,9 +158,9 @@ A second entry point, `tumor_seg/simulation_other_metrics.py`, supports Surface 
 python -m tumor_seg.edit_workload --model_name TransUNet --datasets colon
 ```
 
-Compares per-slice edit effort (treat every slice as 'rejected') between **Mode A** (baseline alone) and **Mode B** (baseline + TRACE with neighbor reference) via surface Dice at 2 px, HD95, FN rate and FP rate.
+Compares per-slice edit effort, with every slice treated as rejected, between **Mode A** (baseline alone) and **Mode B** (baseline + TRACE with neighbor reference) via surface Dice at 2 px, HD95, FN rate and FP rate.
 
-The examples above use `--model_name TransUNet`, runnable in the `TRACE` env; for `MedSAM` / `MedSAM2`, switch to the matching conda env (which additionally need `pip install timm einops ml-collections` — see Section 2).
+The examples above run in the `TRACE` environment. For `--model_name MedSAM` or `MedSAM2`, use the matching conda environment (Section 2).
 
 ## 5. Acknowledgements
 
